@@ -201,11 +201,15 @@ Click `St` to re-capture the screenshot. You may want to increase the page delay
 
 ### Websites are blocking headless browsers
 
-This is a well known issue. WRP has some provisions to work around it, but it's a cat and mouse game. Cloudflare's "Verify you are human" check never passes in headless mode. Use `-h=minimized`: the browser has a window in the Dock, and the check passes by itself. By default WRP sends the browser's own User Agent without "Headless", with client hints to match. `-ua jnrbsn` uses a current one from https://github.com/jnrbsn/user-agents. You can also use your own, for example:
+This is a well known issue. WRP has some provisions to work around it, but it's a cat and mouse game. By default WRP sends the browser's own User Agent without "Headless", with client hints to match. `-ua jnrbsn` uses a current one from https://github.com/jnrbsn/user-agents. You can also use your own, for example:
 
 ```shell
 $ wrp -ua="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36"
 ```
+
+### Cloudflare's "Verify you are human" never passes
+
+Cloudflare rejects headless browsers, also when you tick the box. Use `-h=minimized`: the browser gets a minimized window, and the check passes by itself.
 
 ### Staying logged in to Gmail and other sites
 
