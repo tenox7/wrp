@@ -27,7 +27,7 @@ func stallBrowser(t *testing.T) {
 		t.Skip("set WRP_BROWSER_TEST=1 to run, needs a browser")
 	}
 	defGeom = geom{w: 800, h: 600, c: 216}
-	*headless = true
+	*headless = winHeadless
 	if err := chromedpStart(); err != nil {
 		t.Fatalf("start browser: %v", err)
 	}

@@ -61,7 +61,7 @@ func TestKeysServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defGeom = geom{w: 640, h: 400, c: 2}
-	*headless = true
+	*headless = winHeadless
 	*vncAddr = ""
 	if err := chromedpStart(); err != nil {
 		t.Fatalf("start browser: %v", err)

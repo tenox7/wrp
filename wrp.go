@@ -33,7 +33,7 @@ const version = "4.14.5"
 
 var (
 	addr        = flag.String("l", ":8080", "Listen address:port, default :8080")
-	headless    = flag.Bool("h", true, "Headless mode / hide browser window (default true)")
+	headless    = winFlag("h", "Browser window: true (headless), false (shown) or minimized (in the Dock, passes Cloudflare's check), give it as -h=minimized")
 	defType     = flag.String("t", "gip", "Image type: gip|png|gif|jpg")
 	wrpMode     = flag.String("m", "ismap", "WRP Mode: ismap|html")
 	defImgSize  = flag.Int64("is", 200, "html mode default image size")

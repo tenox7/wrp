@@ -50,7 +50,7 @@ func TestSelectCases(t *testing.T) {
 	})
 
 	defGeom = geom{w: 1000, h: 700, c: 216}
-	*headless = true
+	*headless = winHeadless
 	*vncAddr = ""
 	if err := chromedpStart(); err != nil {
 		t.Fatalf("start browser: %v", err)

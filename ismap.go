@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"image"
 	"image/color"
@@ -23,10 +24,12 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
+	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 	"github.com/lithammer/shortuuid/v4"
 	"github.com/tenox7/gip"
@@ -127,9 +130,103 @@ func (c *wrpCache) clear() {
 	c.maps = make(map[string]cachedMap)
 }
 
+// The browser's window, -h: true (headless, no window), false (a window), or
+// minimized (a window in the Dock). Cloudflare's check ("Verify you are human",
+// Turnstile) never passes in headless, also when the box is ticked; with a
+// window it passes by itself, also minimized. A bool flag still: -h alone is
+// true, and -h=false works as before.
+type winMode string
+
+const (
+	winHeadless winMode = "true"
+	winShown    winMode = "false"
+	winMin      winMode = "minimized"
+)
+
+func (w *winMode) String() string   { return string(*w) }
+func (w *winMode) IsBoolFlag() bool { return true }
+func (w *winMode) Set(s string) error {
+	switch strings.ToLower(s) {
+	case "true", "t", "1":
+		*w = winHeadless
+	case "false", "f", "0":
+		*w = winShown
+	case "minimized", "min", "m":
+		*w = winMin
+	default:
+		return fmt.Errorf("true, false or minimized")
+	}
+	return nil
+}
+
+func winFlag(name, usage string) *winMode {
+	w := winHeadless
+	flag.Var(&w, name, usage)
+	return &w
+}
+
+func minimize(ctx context.Context) error {
+	return vncRun(ctx, vncTabTO, chromedp.ActionFunc(func(cx context.Context) error {
+		id, _, err := browser.GetWindowForTarget().Do(cx)
+		if err != nil {
+			return err
+		}
+		return browser.SetWindowBounds(id, &browser.Bounds{WindowState: browser.WindowStateMinimized}).Do(cx)
+	}))
+}
+
+// winMinimize puts the window of the tab behind ctx in the Dock, for
+// -h=minimized. A minimized page is hidden: it drew no frames, and each wait
+// for one (requestAnimationFrame) ran to its end, 8 s more for a page. Focus
+// emulation keeps it visible.
+func winMinimize(ctx context.Context) {
+	if ctx == nil || *headless != winMin {
+		return
+	}
+	err := minimize(ctx)
+	if err == nil {
+		err = vncRun(ctx, vncTabTO, emulation.SetFocusEmulationEnabled(true))
+	}
+	if err != nil {
+		log.Printf("Window not minimized: %v", err)
+	}
+}
+
+// winStart minimizes the first tab's window, for -h=minimized. Brave Origin
+// starts with its purchase dialog, a window of its own, and chromedp's first
+// tab is sometimes in it: CDP finds no window to minimize ("Browser window not
+// found"). Then the tab goes to a new window. The dialog stays: a closed
+// target did not close it. The root context stays too: it holds the browser.
+func winStart() {
+	if *headless != winMin {
+		return
+	}
+	defer func() { winMinimize(brCtx()) }()
+	if minimize(brCtx()) == nil {
+		return
+	}
+	var tid target.ID
+	err := vncRun(brCtx(), vncTabTO, chromedp.ActionFunc(func(cx context.Context) error {
+		id, err := target.CreateTarget("about:blank").WithNewWindow(true).Do(cx)
+		tid = id
+		return err
+	}))
+	if err != nil {
+		log.Printf("Window not minimized, no new window: %v", err)
+		return
+	}
+	nctx, ncncl := chromedp.NewContext(brRoot(), chromedp.WithTargetID(tid))
+	if err := vncRun(nctx, vncTabTO); err != nil {
+		ncncl()
+		log.Printf("Window not minimized, new window: %v", err)
+		return
+	}
+	setBrCtx(nctx, ncncl)
+}
+
 func chromedpStart() error {
 	opts := append(chromedp.DefaultExecAllocatorOptions[:],
-		chromedp.Flag("headless", *headless),
+		chromedp.Flag("headless", *headless == winHeadless),
 		chromedp.Flag("hide-scrollbars", false),
 		chromedp.Flag("enable-automation", false),
 		chromedp.Flag("disable-blink-features", "AutomationControlled"),
@@ -165,6 +262,7 @@ func chromedpStart() error {
 		}
 		return err
 	}
+	winStart()
 	uaInit(brCtx())
 	uaApply(brCtx())
 	return nil

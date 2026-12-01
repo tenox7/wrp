@@ -36,7 +36,7 @@ func TestBrowserScroll(t *testing.T) {
 	defer page.Close()
 
 	defGeom = geom{w: 1152, h: 600, c: 216}
-	*headless = true
+	*headless = winHeadless
 	if err := chromedpStart(); err != nil {
 		t.Fatalf("start browser: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestBrowserSelectPopup(t *testing.T) {
 	defer srv.Close()
 
 	defGeom = geom{w: 900, h: 700, c: 216}
-	*headless = true
+	*headless = winHeadless
 	if err := chromedpStart(); err != nil {
 		t.Fatalf("start browser: %v", err)
 	}
@@ -207,7 +207,7 @@ func TestIsmapSelectPopup(t *testing.T) {
 	defer srv.Close()
 
 	defGeom = geom{w: 900, h: 700, c: 216}
-	*headless = true
+	*headless = winHeadless
 	*vncAddr = ""
 	wrpCach.imgs = make(map[string]cachedImg)
 	wrpCach.maps = make(map[string]cachedMap)

@@ -56,7 +56,7 @@ func TestBotCheck(t *testing.T) {
 	defer srv.Close()
 
 	defGeom = geom{w: 800, h: 600, c: 216}
-	*headless = true
+	*headless = winHeadless
 	*vncAddr = ""
 	wrpCach.imgs = make(map[string]cachedImg)
 	wrpCach.maps = make(map[string]cachedMap)

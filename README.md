@@ -163,7 +163,7 @@ Unfortunately Google Cloud Run forces you to use HTTPS, which likely won't work 
      C (number of colors) is only used for GIF
 -d   dither of 2 color GIFs: all, pics (only photos) or none (default pics)
 -q   JPEG image quality, default 75%
--h   headless mode, hide browser window on the server (default true)
+-h   browser window: true (headless), false (shown) or minimized (default true)
 -n   do not free maps and images after use (default false)
 -ui  html template file (default "wrp.html")
 -ua  user agent, override the default "headless" agent (only for ismap mode)
@@ -201,7 +201,7 @@ Click `St` to re-capture the screenshot. You may want to increase the page delay
 
 ### Websites are blocking headless browsers
 
-This is a well known issue. WRP has some provisions to work around it, but it's a cat and mouse game. By default WRP sends the browser's own User Agent without "Headless", with client hints to match. `-ua jnrbsn` uses a current one from https://github.com/jnrbsn/user-agents. You can also use your own, for example:
+This is a well known issue. WRP has some provisions to work around it, but it's a cat and mouse game. Cloudflare's "Verify you are human" check never passes in headless mode. Use `-h=minimized`: the browser has a window in the Dock, and the check passes by itself. By default WRP sends the browser's own User Agent without "Headless", with client hints to match. `-ua jnrbsn` uses a current one from https://github.com/jnrbsn/user-agents. You can also use your own, for example:
 
 ```shell
 $ wrp -ua="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36"
