@@ -171,7 +171,7 @@ func sessSaveURL(u string) {
 	}
 	// in vnc mode the ui drives the active tab, keep that tab current instead:
 	// the tab list is only reconciled with the browser while a client is casting
-	if *vncAddr != "" {
+	if vncOn() {
 		vncSrv.Lock()
 		if vncSrv.active < len(vncSrv.tabs) {
 			vncSrv.tabs[vncSrv.active].url = u
@@ -202,7 +202,7 @@ func sessSnap() sessData {
 	d := sess
 	sessMu.Unlock()
 	d.Ver = sessVer
-	if *vncAddr == "" {
+	if !vncOn() {
 		return d
 	}
 	vncSrv.Lock()
@@ -266,7 +266,7 @@ func sessFlush() {
 	if sessPath() == "" {
 		return
 	}
-	if *vncAddr != "" && brCtx() != nil {
+	if vncOn() && brCtx() != nil {
 		vncTabSync() // the poller only reconciles while a client is casting
 	}
 	sessDirty.Store(false)

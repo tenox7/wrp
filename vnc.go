@@ -97,6 +97,7 @@ var vncBGR233 = vncPixFmt{8, false, 7, 7, 3, 0, 3, 6}
 type vncClient struct {
 	conn net.Conn
 	wmu  sync.Mutex // guards conn writes: frame writer vs inline resize ack
+	term bool       // a sixel terminal (sixel.go), not a VNC viewer: no RFB messages
 	poke chan struct{}
 	done chan struct{}
 	// guarded by vncSrv mutex
@@ -284,20 +285,41 @@ func vncServe(ln net.Listener) {
 	}()
 }
 
+// The live browser is on for a VNC viewer (-vnc), a sixel terminal (-sixel,
+// sixel.go), or both: they share it
+func vncOn() bool {
+	return *vncAddr != "" || *sixAddr != ""
+}
+
 func vncStart() {
 	vncInit()
-	ln, err := net.Listen("tcp", *vncAddr)
-	if err != nil { // http mode still works, don't take the whole proxy down
-		log.Printf("VNC: listen: %v, VNC server disabled", err)
+	var ln net.Listener
+	if *vncAddr != "" {
+		var err error
+		ln, err = net.Listen("tcp", *vncAddr)
+		if err != nil { // http mode still works, don't take the whole proxy down
+			log.Printf("VNC: listen: %v, VNC server disabled", err)
+			ln = nil
+		}
+	}
+	sl := sixListen()
+	if ln == nil && sl == nil {
 		return
 	}
 	vncWorkers()
-	log.Printf("Started VNC server on %v, initial framebuffer %vx%v", *vncAddr, vncSrv.vw, vncSrv.vh)
+	if ln != nil {
+		log.Printf("Started VNC server on %v, initial framebuffer %vx%v", *vncAddr, vncSrv.vw, vncSrv.vh)
+	}
 	if !sessRestoreTabs() && *vncPage != "" {
 		vncSetURL(*vncPage)
 		vncDispatch(vncNav(*vncPage))
 	}
-	vncServe(ln)
+	if ln != nil {
+		vncServe(ln)
+	}
+	if sl != nil {
+		sixServe(sl)
+	}
 }
 
 // Background goroutines the server needs once a browser is attached, split out
@@ -682,6 +704,9 @@ func vncPushCutText(s string) {
 	vncSrv.selection = s
 	var cs []*vncClient
 	for c := range vncSrv.clients {
+		if c.term {
+			continue
+		}
 		c.sentCut = s
 		cs = append(cs, c)
 	}
@@ -914,7 +939,7 @@ func vncCastStop() {
 // Called by http capture routines: they need the viewport for themselves.
 // Nests, so overlapping http requests don't resume each other's screencast.
 func vncSuspend() {
-	if *vncAddr == "" {
+	if !vncOn() {
 		return
 	}
 	vncSrv.Lock()
@@ -929,7 +954,7 @@ func vncSuspend() {
 
 // Restore viewport and screencast after http capture, emits a fresh frame
 func vncResume() {
-	if *vncAddr == "" {
+	if !vncOn() {
 		return
 	}
 	vncSrv.Lock()
@@ -948,7 +973,7 @@ func vncResume() {
 // created. The process behind it is new, so every tab we were tracking died
 // with the old one and the list starts over at the one tab we now have.
 func vncCtxReset() {
-	if *vncAddr == "" {
+	if !vncOn() {
 		return
 	}
 	vncSrv.Lock()
@@ -1626,7 +1651,7 @@ func vncSyncSelection() {
 	// selection instead of waiting for it to change again
 	var cs []*vncClient
 	for c := range vncSrv.clients {
-		if c.sentCut != sel {
+		if !c.term && c.sentCut != sel {
 			c.sentCut = sel
 			cs = append(cs, c)
 		}
@@ -1882,7 +1907,7 @@ func vncCheckBrowser() {
 	setupDownloads()
 	uaApply(brCtx())
 	selPopupInstall(brCtx())
-	if *vncAddr != "" {
+	if vncOn() {
 		vncWatchTargets() // the old listener died with the old browser
 	}
 	vncCtxReset()

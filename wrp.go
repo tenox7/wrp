@@ -50,6 +50,8 @@ var (
 	vncAddr     = flag.String("vnc", "", "Enable interactive VNC server on address:port, eg :5900")
 	vncFPS      = flag.Int("vncfps", 25, "VNC max frames per second, 0 for unlimited")
 	vncPage     = flag.String("vncpage", "about:blank", "VNC start page, also used by home button and new tabs")
+	sixAddr     = flag.String("sixel", "", "Enable the sixel telnet server on address:port, eg :2323: the live browser on a sixel terminal (VT340, xterm -ti vt340 ...)")
+	sixColors   = flag.String("sixelc", "auto", "Colors of the sixel terminals: auto (as many as the terminal has), 2, 16 or 216")
 	archaicRel  = flag.String("archaic", "https://api.github.com/repos/tenox7/archaic/releases/latest", "Archaic's GitHub release (API address), for Archaic's updates and downloads; empty turns them off")
 	verCheck    = flag.String("vercheck", "https://api.github.com/repos/tenox7/wrp/releases/latest", "WRP's GitHub release (API address): WRP says when a newer WRP is out, and does not update itself; empty turns the check off")
 )
@@ -474,7 +476,7 @@ func main() {
 	defer brStop()
 	setupDownloads()
 	selPopupInstall(brCtx())
-	if *vncAddr != "" {
+	if vncOn() {
 		vncStart()
 	} else {
 		sessRestoreURL()
