@@ -13,6 +13,7 @@ A browser-in-browser proxy server that allows you to use historical / vintage we
 - Dedicated client, [Archaic](https://github.com/tenox7/archaic) web browser, a tiny native WRP client for vintage computers.
   Get it from WRP with curl or wget: `/archaic-download` lists the files.
 - VNC server, `-vnc :5901`, a live interactive browser for any VNC viewer.
+- Sixel terminal server (experimental), `-sixel :2323`: telnet from `xterm -ti vt340` or a VT340 to the live browser.
 
 ### Render modes
 
