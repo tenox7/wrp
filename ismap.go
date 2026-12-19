@@ -132,8 +132,8 @@ func (c *wrpCache) clear() {
 
 // The browser's window, -h: true (headless, no window), false (a window), or
 // minimized (a window in the Dock). Cloudflare's check ("Verify you are human",
-// Turnstile) never passes in headless, also when the box is ticked; with a
-// window it passes by itself, also minimized. A bool flag still: -h alone is
+// Turnstile) failed headless until its frame got the user agent (uaFrames);
+// with a window it passes too, also minimized. A bool flag still: -h alone is
 // true, and -h=false works as before.
 type winMode string
 

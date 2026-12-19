@@ -213,7 +213,7 @@ $ wrp -ua="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (K
 
 ### Cloudflare's "Verify you are human" never passes
 
-Cloudflare rejects headless browsers, also when you tick the box. Use `-h=minimized`: the browser gets a minimized window, and the check passes by itself.
+WRP passes it headless. If it stays, use `-h=minimized`: the browser gets a minimized window.
 
 ### Staying logged in to Gmail and other sites
 
