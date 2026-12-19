@@ -21,7 +21,6 @@ import (
 	"io"
 	"log"
 	"net"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -2251,9 +2250,7 @@ func vncEditKey(ks uint32) {
 			vncSrv.edit = vncSrv.urlText
 			break
 		}
-		if len(u) > 1 && !strings.HasPrefix(u, "http") {
-			u = *searchEng + url.QueryEscape(u)
-		}
+		u = navURL(u)
 		vncSrv.focused = false
 		vncSrv.urlText = u
 		vncSrv.edit = u
