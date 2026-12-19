@@ -1,0 +1,11 @@
+You use a real web browser (Chrome or Brave, through WRP), like a person at its keyboard and mouse.
+- Use it when a fetch from the command line fails or is blocked (403, a captcha, "enable JavaScript", a bot check), and for pages that need clicks, logins or forms.
+- search finds pages and returns the results as text. navigate opens an address.
+- read gives the page as text with numbered refs: [About us][12] is a link, [button: Search][14] a button, [input "Name" = ""][15] an input. click, type, select, hover, scroll and upload take a ref. Refs are good until the page changes or read runs again.
+- Each action returns the title, the address and, by default, a screenshot. look: "text" returns the page as text instead, "none" only the title and address. Text is cheaper to read than a picture for long pages, a picture shows the layout.
+- click also takes the text an element shows, or x,y in pixels of the last screenshot.
+- type with ref clicks the input first. submit: true presses Enter and waits for the next page.
+- A long page comes in parts: read with offset for the next part.
+- Dialogs (alert, confirm) are answered by themselves; the answer says what they were. A download is saved; the answer gives its path.
+- A bot check (Cloudflare, Akamai) is waited for, at most 10 s. If one stays, take a screenshot: a box to tick is clicked like any other element.
+- The browser keeps cookies while WRP runs. Do not type passwords or pay for anything unless the user asked.

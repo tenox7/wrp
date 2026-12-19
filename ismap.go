@@ -248,6 +248,9 @@ func chromedpStart() error {
 	if *userDataDir != "" {
 		opts = append(opts, chromedp.UserDataDir(*userDataDir))
 	}
+	if mcpOn() && !vncOn() {
+		opts = append(opts, chromedp.WindowSize(int(mcpW), int(mcpH)))
+	}
 	actx, acncl = chromedp.NewExecAllocator(context.Background(), opts...)
 	setBrRoot(chromedp.NewContext(actx, chromedp.WithErrorf(cdpErrorf)))
 	// Start the browser here rather than on the first request that needs it.
@@ -460,13 +463,19 @@ func waitNav(a chromedp.Action) chromedp.ActionFunc {
 // nothing else could use the browser either. This waits only until the page
 // is there, at most 10 seconds; captureScreenshot then waits for the render.
 func navigateBack() chromedp.ActionFunc {
+	return navigateHistory(-1)
+}
+
+// navigateHistory goes d pages back (-1) or forward (1), as navigateBack
+func navigateHistory(d int64) chromedp.ActionFunc {
 	return func(ctx context.Context) error {
 		cur, entries, err := page.GetNavigationHistory().Do(ctx)
 		if err != nil {
 			return err
 		}
-		if cur <= 0 || cur >= int64(len(entries)) {
-			return nil // nothing to go back to
+		i := cur + d
+		if i < 0 || i >= int64(len(entries)) {
+			return nil // nothing to go to
 		}
 		tree, err := page.GetFrameTree().Do(ctx)
 		if err != nil {
@@ -493,7 +502,7 @@ func navigateBack() chromedp.ActionFunc {
 			default:
 			}
 		})
-		if err := page.NavigateToHistoryEntry(entries[cur-1].ID).Do(ctx); err != nil {
+		if err := page.NavigateToHistoryEntry(entries[i].ID).Do(ctx); err != nil {
 			return err
 		}
 		select {

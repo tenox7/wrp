@@ -53,6 +53,8 @@ var (
 	sixAddr     = flag.String("sixel", "", "Enable the sixel telnet server on address:port, eg :2323: the live browser on a sixel terminal (VT340, xterm -ti vt340 ...)")
 	sixColors   = flag.String("sixelc", "auto", "Colors of the sixel terminals: auto (as many as the terminal has), 2, 16 or 216")
 	archaicRel  = flag.String("archaic", "https://api.github.com/repos/tenox7/archaic/releases/latest", "Archaic's GitHub release (API address), for Archaic's updates and downloads; empty turns them off")
+	mcpMode     = flag.String("mcp", "", "MCP server for AI agents (Claude Code...): stdio (on stdin/stdout, no http server unless -l is given) or http (at /mcp on -l)")
+	mcpGeom     = flag.String("mcpg", "1280x800", "MCP browser viewport: width x height (without -vnc)")
 	verCheck    = flag.String("vercheck", "https://api.github.com/repos/tenox7/wrp/releases/latest", "WRP's GitHub release (API address): WRP says when a newer WRP is out, and does not update itself; empty turns the check off")
 )
 
@@ -459,11 +461,16 @@ func main() {
 	if len(os.Getenv("PORT")) > 0 {
 		*addr = ":" + os.Getenv(("PORT"))
 	}
-	printMyIPs(*addr)
 	log.Printf("Default mode: %v", *wrpMode)
 	n, err := fmt.Sscanf(*fgeom, "%dx%dx%d", &defGeom.w, &defGeom.h, &defGeom.c)
 	if err != nil || n != 3 {
 		log.Fatalf("Unable to parse -g geometry flag / %s", err)
+	}
+	if err := mcpInit(); err != nil {
+		log.Fatal(err)
+	}
+	if *mcpMode != "stdio" || sessSet["l"] {
+		printMyIPs(*addr)
 	}
 	sessLoad()
 	if bwMode(*defDither, "") == "" {
@@ -511,6 +518,10 @@ func main() {
 	http.HandleFunc("/archaic-download", archaicDownload)
 	http.HandleFunc("/archaic-download/", archaicDownload)
 	http.HandleFunc("/favicon.ico", http.NotFound)
+	if *mcpMode == "http" {
+		http.HandleFunc("/mcp", mcpServer)
+		log.Printf("MCP server at /mcp")
+	}
 
 	log.Printf("Default Img Type: %v, Geometry: %+v", *defType, defGeom)
 
@@ -519,7 +530,6 @@ func main() {
 		brFatalf("%v", err)
 	}
 
-	log.Print("Starting WRP http server")
 	srv.Addr = *addr
 	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "CONNECT" {
@@ -528,6 +538,24 @@ func main() {
 		}
 		http.DefaultServeMux.ServeHTTP(w, r)
 	})
+	if *mcpMode == "stdio" {
+		if sessSet["l"] {
+			go func() {
+				log.Print("Starting WRP http server")
+				if err := srv.ListenAndServe(); err != http.ErrServerClosed {
+					log.Printf("http server: %v", err)
+				}
+			}()
+		}
+		log.Print("MCP server on stdin and stdout")
+		mcpStdio()
+		log.Print("MCP: stdin closed, shutting down")
+		os.RemoveAll(dlDir)
+		sessFlush()
+		brStop()
+		return
+	}
+	log.Print("Starting WRP http server")
 	err = srv.ListenAndServe()
 	if err != nil {
 		brFatalf("%v", err)
