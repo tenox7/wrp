@@ -14,6 +14,7 @@ A browser-in-browser proxy server that allows you to use historical / vintage we
   Get it from WRP with curl or wget: `/archaic-download` lists the files.
 - VNC server, `-vnc :5901`, a live interactive browser for any VNC viewer.
 - Sixel terminal server (experimental), `-sixel :2323`: telnet from `xterm -ti vt340` or a VT340 to the live browser.
+- MCP server for AI agents, `-mcp stdio` or `-mcp http`: `claude mcp add wrp -- wrp -mcp stdio`.
 
 ### Render modes
 
@@ -171,6 +172,8 @@ Unfortunately Google Cloud Run forces you to use HTTPS, which likely won't work 
 -s   delay/sleep after page is rendered before screenshot is taken (default 2s)
 -b   browser executable path (e.g., for Brave Browser)
 -profile  Chrome user-data dir, persists cookies/logins and the session between runs
+-mcp      MCP server for AI agents: stdio, or http (at /mcp on -l)
+-mcpg     MCP browser viewport, WxH (default 1280x800)
 -archaic  GitHub release (API address) for Archaic's self-updates at /archaic-update
           and downloads at /archaic-download, empty turns them off
           (default: the latest release of tenox7/archaic)
