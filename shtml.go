@@ -3,6 +3,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -352,13 +353,17 @@ func (rq *wrpReq) captureMarkdown() {
 	log.Printf("Processing simple HTML conversion for %v", rq.url)
 	sessSaveURL(rq.url)
 	var outerHTML string
-	err := chromedp.Run(brCtx(),
+	err := chromedp.Do(brCtx(),
 		waitForRender(),
-		emulation.SetEmulatedMedia().WithMedia("print"),
-		chromedp.Evaluate(jsMarkHidden, nil),
-		chromedp.OuterHTML("html", &outerHTML, chromedp.ByQuery),
-		chromedp.Evaluate(jsUnmarkHidden, nil),
-		emulation.SetEmulatedMedia().WithMedia(""),
+		cmd(emulation.SetEmulatedMedia, emulation.SetEmulatedMediaParams{Media: "print"}),
+		chromedp.Evaluate[chromedp.Void](jsMarkHidden),
+		af(func(ctx context.Context) error {
+			var err error
+			outerHTML, err = runT(ctx, chromedp.OuterHTML(chromedp.CSS("html")))
+			return err
+		}),
+		chromedp.Evaluate[chromedp.Void](jsUnmarkHidden),
+		cmd(emulation.SetEmulatedMedia, emulation.SetEmulatedMediaParams{Media: ""}),
 	)
 	if err != nil {
 		log.Printf("Failed to get OuterHTML via CDP: %v", err)

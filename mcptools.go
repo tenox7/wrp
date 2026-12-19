@@ -31,7 +31,6 @@ import (
 
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/dom"
-	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/page"
 	cdpruntime "github.com/chromedp/cdproto/runtime"
@@ -157,7 +156,7 @@ func mcpCall(cctx context.Context, name string, a map[string]any) *mcpRes {
 // run runs acts on the tab, at most to long, and stops when the call is
 // cancelled. A tab is opened (attached) on its own context first, as in
 // vncRun: a deadline must not own it.
-func (t *mcpT) run(to time.Duration, acts ...chromedp.Action) error {
+func (t *mcpT) run(to time.Duration, acts ...act) error {
 	ctx := t.tab
 	if ctx == nil {
 		return errors.New("no browser")
@@ -166,7 +165,7 @@ func (t *mcpT) run(to time.Duration, acts ...chromedp.Action) error {
 		return err
 	}
 	if c := chromedp.FromContext(ctx); c == nil || c.Target == nil {
-		if err := chromedp.Run(ctx); err != nil {
+		if err := chromedp.Do(ctx); err != nil {
 			return err
 		}
 	}
@@ -174,7 +173,7 @@ func (t *mcpT) run(to time.Duration, acts ...chromedp.Action) error {
 	defer cncl()
 	stop := context.AfterFunc(t.cctx, cncl)
 	defer stop()
-	return chromedp.Run(tctx, acts...)
+	return chromedp.Do(tctx, acts...)
 }
 
 func (t *mcpT) eval(a map[string]any) *mcpRes {
@@ -185,8 +184,8 @@ func (t *mcpT) eval(a map[string]any) *mcpRes {
 	var v json.RawMessage
 	var err error
 	if argStr(a, "world") == "page" {
-		err = t.run(30*time.Second, chromedp.Evaluate(js, &v, func(p *cdpruntime.EvaluateParams) *cdpruntime.EvaluateParams {
-			return p.WithAwaitPromise(true)
+		err = t.run(30*time.Second, af(func(ctx context.Context) error {
+			return evalTo(ctx, js, &v, chromedp.EvalAwaitPromise)
 		}))
 	} else {
 		err = t.wrp(30*time.Second, js, &v)
@@ -206,7 +205,7 @@ func (t *mcpT) eval(a map[string]any) *mcpRes {
 
 // wrp runs js in WRP's isolated world (wrpEval)
 func (t *mcpT) wrp(to time.Duration, js string, res any) error {
-	return t.run(to, chromedp.ActionFunc(func(ctx context.Context) error {
+	return t.run(to, af(func(ctx context.Context) error {
 		return wrpEval(ctx, js, res)
 	}))
 }
@@ -244,22 +243,23 @@ func (t *mcpT) prep() error {
 	if !known {
 		mcpDialogs(t.tab)
 	}
-	return t.run(vncActTO, emulation.SetDeviceMetricsOverride(mcpW, mcpH, 1, false))
+	return t.run(vncActTO, metrics(mcpW, mcpH, 1))
 }
 
 // mcpDialogs answers the tab's dialogs: one that only tells something is
 // accepted, one that asks is refused, as VNC does (vncDialog). Headless has
 // nobody to show them to, and the tab waits for an answer.
 func mcpDialogs(ctx context.Context) {
-	chromedp.ListenTarget(ctx, func(ev any) {
+	chromedp.Listen(ctx, func(ev any) {
 		e, ok := ev.(*page.EventJavascriptDialogOpening)
 		if !ok {
 			return
 		}
 		go func() {
 			yes := e.Type == page.DialogTypeAlert || e.Type == page.DialogTypeBeforeunload
-			err := vncRun(ctx, vncActTO, chromedp.ActionFunc(func(cx context.Context) error {
-				return page.HandleJavaScriptDialog(yes).Do(cx)
+			err := vncRun(ctx, vncActTO, af(func(cx context.Context) error {
+				_, err := chromedp.Call(cx, page.HandleJavaScriptDialog, page.HandleJavaScriptDialogParams{Accept: yes})
+				return err
 			}))
 			how := "refused"
 			if yes {
@@ -286,7 +286,11 @@ func (t *mcpT) status(r *mcpRes) {
 	var s []string
 	if err := t.wrp(5*time.Second, `[document.title, location.href]`, &s); err != nil || len(s) != 2 {
 		var title, loc string
-		t.run(5*time.Second, chromedp.Title(&title), chromedp.Location(&loc))
+		t.run(5*time.Second, af(func(ctx context.Context) error {
+			title, _ = runT(ctx, chromedp.Title())
+			loc, _ = runT(ctx, chromedp.Location())
+			return nil
+		}))
 		s = []string{title, loc}
 	}
 	r.add("Title: %s\nURL: %s", s[0], s[1])
@@ -326,12 +330,12 @@ func (t *mcpT) look(r *mcpRes, a map[string]any, def string) *mcpRes {
 // act runs a (a click, keys, a navigation) and waits for what it started:
 // a new page in the tab (waitNav), a new tab, a download, a bot check, and
 // the render (waitForRender)
-func (t *mcpT) act(r *mcpRes, a chromedp.Action) error {
+func (t *mcpT) act(r *mcpRes, a act) error {
 	return t.actNav(r, waitNav(a))
 }
 
 // actNav is act for an action that waits for its page itself
-func (t *mcpT) actNav(r *mcpRes, a chromedp.Action) error {
+func (t *mcpT) actNav(r *mcpRes, a act) error {
 	resetDownloadState()
 	before := t.pageIDs()
 	rq := mcpRq()
@@ -405,18 +409,18 @@ func (t *mcpT) search(a map[string]any) *mcpRes {
 
 func (t *mcpT) history(a map[string]any) *mcpRes {
 	r := &mcpRes{}
-	var act chromedp.Action // back and forward wait for the page: from the cache it has no load event
+	var step act // back and forward wait for the page: from the cache it has no load event
 	switch argStr(a, "go") {
 	case "back":
-		act = navigateHistory(-1)
+		step = navigateHistory(-1)
 	case "forward":
-		act = navigateHistory(1)
+		step = navigateHistory(1)
 	case "reload":
-		act = waitNav(chromedp.ActionFunc(func(ctx context.Context) error { return page.Reload().Do(ctx) }))
+		step = waitNav(cmd(page.Reload, page.ReloadParams{}))
 	default:
 		return mcpFail("history: go is back, forward or reload")
 	}
-	if err := t.actNav(r, act); err != nil {
+	if err := t.actNav(r, step); err != nil {
 		r.add("Error: %v", err)
 		r.isErr = true
 	}
@@ -488,7 +492,7 @@ func (t *mcpT) newTab(r *mcpRes, before map[target.ID]bool) bool {
 func mcpAttach(id target.ID) (context.Context, context.CancelFunc, error) {
 	nctx, ncncl := chromedp.NewContext(brRoot(), chromedp.WithTargetID(id))
 	done := make(chan error, 1)
-	go func() { done <- chromedp.Run(nctx) }()
+	go func() { done <- chromedp.Do(nctx) }()
 	select {
 	case err := <-done:
 		if err != nil {
@@ -528,7 +532,7 @@ func (t *mcpT) switchTo(id target.ID) error {
 	t.tab = c.ctx
 	// a tab behind another one in its window is hidden: no frames, and
 	// the wheel waited for one
-	return t.run(vncActTO, page.BringToFront(), emulation.SetDeviceMetricsOverride(mcpW, mcpH, 1, false))
+	return t.run(vncActTO, cmd(page.BringToFront, cdp.Empty{}), metrics(mcpW, mcpH, 1))
 }
 
 // tabList: the tabs in their order, closed ones out, new ones in
@@ -571,14 +575,14 @@ func (t *mcpT) tabs(a map[string]any) *mcpRes {
 	if vncOn() {
 		return t.vncTabs(a)
 	}
-	act := argStr(a, "action")
+	what := argStr(a, "action")
 	i := int(argNum(a, "index", 0))
 	l, err := t.tabList()
 	if err != nil {
 		return mcpFail("tabs: %v", err)
 	}
 	cur := tabID(t.tab)
-	switch act {
+	switch what {
 	case "", "list":
 		r := &mcpRes{}
 		for n, ti := range l {
@@ -603,9 +607,9 @@ func (t *mcpT) tabs(a map[string]any) *mcpRes {
 			u = mcpURL(s)
 		}
 		var id target.ID
-		err := t.run(vncTabTO, chromedp.ActionFunc(func(ctx context.Context) error {
-			var err error
-			id, err = target.CreateTarget("about:blank").WithNewWindow(true).Do(ctx)
+		err := t.run(vncTabTO, af(func(ctx context.Context) error {
+			r, err := chromedp.CallBrowser(ctx, target.CreateTarget, target.CreateTargetParams{URL: "about:blank", NewWindow: new(true)})
+			id = r.TargetID
 			return err
 		}))
 		if err == nil {
@@ -639,8 +643,9 @@ func (t *mcpT) tabs(a map[string]any) *mcpRes {
 			}
 		}
 		// on the browser: chromedp refuses it on a tab
-		err := t.run(vncTabTO, chromedp.ActionFunc(func(ctx context.Context) error {
-			return target.CloseTarget(id).Do(cdp.WithExecutor(ctx, chromedp.FromContext(ctx).Browser))
+		err := t.run(vncTabTO, af(func(ctx context.Context) error {
+			_, err := chromedp.CallBrowser(ctx, target.CloseTarget, target.CloseTargetParams{TargetID: id})
+			return err
 		}))
 		if err != nil {
 			return mcpFail("tabs: %v", err)
@@ -887,9 +892,9 @@ var r=e.getBoundingClientRect();return {x:r.left+scrollX,y:r.top+scrollY,w:r.wid
 func (t *mcpT) shot(r *mcpRes, full bool, ref int) error {
 	var vv *page.VisualViewport
 	var cs *dom.Rect
-	err := t.run(10*time.Second, chromedp.ActionFunc(func(ctx context.Context) error {
-		var err error
-		_, _, _, _, vv, cs, err = page.GetLayoutMetrics().Do(ctx)
+	err := t.run(10*time.Second, af(func(ctx context.Context) error {
+		m, err := layout(ctx)
+		vv, cs = m.CSSVisualViewport, m.CSSContentSize
 		return err
 	}))
 	if err != nil {
@@ -948,10 +953,11 @@ func (t *mcpT) shot(r *mcpRes, full bool, ref int) error {
 
 func (t *mcpT) capture(c page.Viewport, beyond bool) ([]byte, error) {
 	var b []byte
-	err := t.run(20*time.Second, chromedp.ActionFunc(func(ctx context.Context) error {
-		var err error
-		b, err = page.CaptureScreenshot().WithFormat(page.CaptureScreenshotFormatJpeg).WithQuality(85).
-			WithClip(&c).WithCaptureBeyondViewport(beyond).WithFromSurface(true).Do(ctx)
+	err := t.run(20*time.Second, af(func(ctx context.Context) error {
+		r, err := chromedp.Call(ctx, page.CaptureScreenshot, page.CaptureScreenshotParams{
+			Format: page.CaptureScreenshotFormatJpeg, Quality: new(int64(85)),
+			Clip: &c, CaptureBeyondViewport: new(beyond), FromSurface: new(true)})
+		b = r.Data
 		return err
 	}))
 	return b, err
@@ -1030,11 +1036,11 @@ func (t *mcpT) point(r *mcpRes, a map[string]any) (float64, float64, error) {
 func mcpButton(s string) input.MouseButton {
 	switch s {
 	case "right":
-		return input.Right
+		return input.MouseButtonRight
 	case "middle":
-		return input.Middle
+		return input.MouseButtonMiddle
 	}
-	return input.Left
+	return input.MouseButtonLeft
 }
 
 func (t *mcpT) click(a map[string]any) *mcpRes {
@@ -1048,19 +1054,19 @@ func (t *mcpT) click(a map[string]any) *mcpRes {
 	if argBool(a, "double", false) {
 		n = 2
 	}
-	act := chromedp.ActionFunc(func(ctx context.Context) error {
-		if err := chromedp.MouseEvent(input.MouseMoved, x, y).Do(ctx); err != nil {
+	step := af(func(ctx context.Context) error {
+		if err := runIn(ctx, chromedp.MouseEvent(chromedp.MouseMoved, x, y)); err != nil {
 			return err
 		}
 		for c := 1; c <= n; c++ {
 			time.Sleep(40 * time.Millisecond)
-			if err := chromedp.MouseClickXY(x, y, chromedp.ButtonType(btn), chromedp.ClickCount(c)).Do(ctx); err != nil {
+			if err := runIn(ctx, chromedp.MouseClickXY(x, y, chromedp.ButtonType(btn), chromedp.ClickCount(c))); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
-	if err := t.act(r, act); err != nil {
+	if err := t.act(r, step); err != nil {
 		return mcpFail("click: %v", err)
 	}
 	return t.look(r, a, "screenshot")
@@ -1072,7 +1078,7 @@ func (t *mcpT) hover(a map[string]any) *mcpRes {
 	if err != nil {
 		return mcpFail("hover: %v", err)
 	}
-	if err := t.run(vncActTO, chromedp.MouseEvent(input.MouseMoved, x, y)); err != nil {
+	if err := t.run(vncActTO, chromedp.MouseEvent(chromedp.MouseMoved, x, y)); err != nil {
 		return mcpFail("hover: %v", err)
 	}
 	time.Sleep(300 * time.Millisecond)
@@ -1129,11 +1135,11 @@ func (t *mcpT) scroll(a map[string]any) *mcpRes {
 		case "right":
 			dx = amt
 		}
-		err := t.run(vncActTO, chromedp.ActionFunc(func(ctx context.Context) error {
-			if err := chromedp.MouseEvent(input.MouseMoved, x, y).Do(ctx); err != nil {
+		err := t.run(vncActTO, af(func(ctx context.Context) error {
+			if err := runIn(ctx, chromedp.MouseEvent(chromedp.MouseMoved, x, y)); err != nil {
 				return err
 			}
-			return input.DispatchMouseEvent(input.MouseWheel, x, y).WithDeltaX(dx).WithDeltaY(dy).Do(ctx)
+			return runIn(ctx, wheel(x, y, dx, dy, 0))
 		}))
 		if err != nil {
 			return mcpFail("scroll: %v", err)
@@ -1170,56 +1176,56 @@ var mcpKeyNames = map[string]string{
 	"f7": kb.F7, "f8": kb.F8, "f9": kb.F9, "f10": kb.F10, "f11": kb.F11, "f12": kb.F12,
 }
 
-var mcpMods = map[string]input.Modifier{
-	"ctrl": input.ModifierCtrl, "control": input.ModifierCtrl, "alt": input.ModifierAlt, "option": input.ModifierAlt,
-	"shift": input.ModifierShift, "meta": input.ModifierMeta, "cmd": input.ModifierMeta, "command": input.ModifierMeta,
-	"win": input.ModifierMeta, "super": input.ModifierMeta,
+var mcpMods = map[string]chromedp.Modifier{
+	"ctrl": chromedp.ModifierCtrl, "control": chromedp.ModifierCtrl, "alt": chromedp.ModifierAlt, "option": chromedp.ModifierAlt,
+	"shift": chromedp.ModifierShift, "meta": chromedp.ModifierMeta, "cmd": chromedp.ModifierMeta, "command": chromedp.ModifierMeta,
+	"win": chromedp.ModifierMeta, "super": chromedp.ModifierMeta,
 }
 
 // mcpKey presses one key with modifiers. With Ctrl, Alt or Meta the key
 // types nothing. On macOS the editing keys (Cmd+A, Cmd+C...) are menu
 // commands, not keys: they go as commands.
-func mcpKey(k string, mods input.Modifier) chromedp.ActionFunc {
-	return func(ctx context.Context) error {
+func mcpKey(k string, mods chromedp.Modifier) act {
+	return af(func(ctx context.Context) error {
 		r, _ := utf8.DecodeRuneInString(k)
-		var cmd string
-		if runtime.GOOS == "darwin" && mods&(input.ModifierCtrl|input.ModifierMeta) != 0 {
-			cmd = map[rune]string{'a': "selectAll", 'c': "copy", 'x': "cut", 'v': "paste", 'z': "undo"}[unicode.ToLower(r)]
-			if cmd == "undo" && mods&input.ModifierShift != 0 {
-				cmd = "redo"
+		var ed string
+		if runtime.GOOS == "darwin" && mods&(chromedp.ModifierCtrl|chromedp.ModifierMeta) != 0 {
+			ed = map[rune]string{'a': "selectAll", 'c': "copy", 'x': "cut", 'v': "paste", 'z': "undo"}[unicode.ToLower(r)]
+			if ed == "undo" && mods&chromedp.ModifierShift != 0 {
+				ed = "redo"
 			}
 		}
 		for _, p := range kb.Encode(r) {
-			p.Modifiers |= mods
-			if mods&^input.ModifierShift != 0 {
-				if p.Type == input.KeyChar {
+			p.Modifiers |= int64(mods)
+			if mods&^chromedp.ModifierShift != 0 {
+				if p.Type == kb.KeyChar {
 					continue
 				}
-				if p.Type == input.KeyDown {
-					p.Type = input.KeyRawDown
+				if p.Type == kb.KeyDown {
+					p.Type = kb.KeyRawDown
 					p.Text, p.UnmodifiedText = "", ""
-					if cmd != "" {
-						p.Commands = []string{cmd}
+					if ed != "" {
+						p.Commands = []string{ed}
 					}
 				}
 			}
-			if err := p.Do(ctx); err != nil {
+			if _, err := chromedp.Call(ctx, input.DispatchKeyEvent, *p); err != nil {
 				return err
 			}
 		}
 		return nil
-	}
+	})
 }
 
 // mcpKeys: "ctrl+a Tab Enter" as key presses
-func mcpKeys(spec string) ([]chromedp.Action, error) {
-	var acts []chromedp.Action
+func mcpKeys(spec string) ([]act, error) {
+	var acts []act
 	for _, tok := range strings.Fields(spec) {
 		parts := strings.Split(tok, "+")
 		if len(parts) > 1 && parts[len(parts)-1] == "" { // ctrl++
 			parts = append(parts[:len(parts)-2], "+")
 		}
-		var mods input.Modifier
+		var mods chromedp.Modifier
 		for _, m := range parts[:len(parts)-1] {
 			v, ok := mcpMods[strings.ToLower(m)]
 			if !ok {
@@ -1248,17 +1254,17 @@ func (t *mcpT) key(a map[string]any) *mcpRes {
 	}
 	n := max(1, min(100, int(argNum(a, "repeat", 1))))
 	r := &mcpRes{}
-	act := chromedp.ActionFunc(func(ctx context.Context) error {
+	step := af(func(ctx context.Context) error {
 		for range n {
 			for _, k := range acts {
-				if err := k.Do(ctx); err != nil {
+				if err := runIn(ctx, k); err != nil {
 					return err
 				}
 			}
 		}
 		return nil
 	})
-	if err := t.act(r, act); err != nil {
+	if err := t.act(r, step); err != nil {
 		return mcpFail("key: %v", err)
 	}
 	return t.look(r, a, "screenshot")
@@ -1277,7 +1283,7 @@ func (t *mcpT) typeText(a map[string]any) *mcpRes {
 		if err != nil {
 			return mcpFail("type: %v", err)
 		}
-		if err := t.run(vncActTO, chromedp.MouseEvent(input.MouseMoved, x, y), chromedp.MouseClickXY(x, y)); err != nil {
+		if err := t.run(vncActTO, chromedp.MouseEvent(chromedp.MouseMoved, x, y), chromedp.MouseClickXY(x, y)); err != nil {
 			return mcpFail("type: %v", err)
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -1327,10 +1333,10 @@ func (t *mcpT) selectOpt(a map[string]any) *mcpRes {
 	q, _ := json.Marshal(argStr(a, "option"))
 	r := &mcpRes{}
 	var msg string
-	act := chromedp.ActionFunc(func(ctx context.Context) error {
+	step := af(func(ctx context.Context) error {
 		return wrpEval(ctx, fmt.Sprintf(mcpSelectJS, q, ref), &msg)
 	})
-	if err := t.act(r, act); err != nil {
+	if err := t.act(r, step); err != nil {
 		return mcpFail("select: %v", err)
 	}
 	if !strings.HasPrefix(msg, "selected: ") {
@@ -1367,26 +1373,29 @@ func (t *mcpT) upload(a map[string]any) *mcpRes {
 		}
 		files[i] = p
 	}
-	err := t.run(20*time.Second, chromedp.ActionFunc(func(ctx context.Context) error {
-		tree, err := page.GetFrameTree().Do(ctx)
+	err := t.run(20*time.Second, af(func(ctx context.Context) error {
+		tree, err := frameTree(ctx)
 		if err != nil {
 			return err
 		}
-		id, err := page.CreateIsolatedWorld(tree.Frame.ID).WithWorldName(selWorld).Do(ctx)
+		w, err := chromedp.Call(ctx, page.CreateIsolatedWorld, page.CreateIsolatedWorldParams{FrameID: tree.Frame.ID, WorldName: selWorld})
 		if err != nil {
 			return err
 		}
-		v, exc, err := cdpruntime.Evaluate(fmt.Sprintf(`(window.__wrpRefs||[])[%d]`, ref)).WithContextID(id).Do(ctx)
+		e, err := chromedp.Call(ctx, cdpruntime.Evaluate, cdpruntime.EvaluateParams{
+			Expression: fmt.Sprintf(`(window.__wrpRefs||[])[%d]`, ref), ContextID: w.ExecutionContextID})
 		if err != nil {
 			return err
 		}
-		if exc != nil {
-			return exc
+		if e.ExceptionDetails != nil {
+			return &chromedp.ExceptionError{ExceptionDetails: e.ExceptionDetails}
 		}
-		if v.ObjectID == "" || v.Subtype != "node" {
+		v := e.Result
+		if v == nil || v.ObjectID == "" || v.Subtype != "node" {
 			return fmt.Errorf("ref %d is not on the page any more: read again", ref)
 		}
-		return dom.SetFileInputFiles(files).WithObjectID(v.ObjectID).Do(ctx)
+		_, err = chromedp.Call(ctx, dom.SetFileInputFiles, dom.SetFileInputFilesParams{Files: files, ObjectID: v.ObjectID})
+		return err
 	}))
 	if err != nil {
 		return mcpFail("upload: %v", err)

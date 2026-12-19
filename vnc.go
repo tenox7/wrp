@@ -11,7 +11,6 @@ import (
 	"compress/zlib"
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -29,6 +28,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/page"
@@ -190,7 +190,7 @@ type vncState struct {
 	selection  string  // last page selection we pushed out as ServerCutText
 	suspend    int     // nested http capture count, screencast is off while > 0
 	casting    bool
-	inputCh    chan chromedp.Action
+	inputCh    chan act
 	coalCh     chan struct{} // a coalesced pointer event is waiting
 	coal       vncCoal
 	ackCh      chan vncAck
@@ -205,11 +205,11 @@ type vncState struct {
 // dropping stale moves changes nothing - and wheel deltas add up, so a fast
 // scroll keeps its full distance in one event.
 type vncCoal struct {
-	move     chromedp.Action // newest pointer position, nil if none pending
+	move     act // newest pointer position, nil if none pending
 	whl      bool
 	wx, wy   float64 // where the accumulated wheel happened
 	wdx, wdy float64
-	wmod     input.Modifier
+	wmod     chromedp.Modifier
 }
 
 // Screencast frame acknowledgement, handled off the cdp event goroutine
@@ -252,7 +252,7 @@ func vncInit() {
 	}
 	vncSrv.clients = make(map[*vncClient]bool)
 	vncSrv.tabs = []*vncTab{{ctx: brCtx(), cncl: brCncl()}}
-	vncSrv.inputCh = make(chan chromedp.Action, 256)
+	vncSrv.inputCh = make(chan act, 256)
 	vncSrv.coalCh = make(chan struct{}, 1)
 	vncSrv.ackCh = make(chan vncAck, 64)
 	vncSrv.syncCh = make(chan struct{}, 1)
@@ -329,7 +329,7 @@ func vncWorkers() {
 	go vncSelPoller()
 	go vncWatchTargets()
 	go func() { // ordered browser input dispatch
-		run := func(a chromedp.Action) {
+		run := func(a act) {
 			if err := vncRun(brCtx(), vncActTO, a); err != nil {
 				log.Printf("VNC: input dispatch: %v", err)
 				vncCheckBrowser()
@@ -369,7 +369,7 @@ func vncWorkers() {
 			}
 			// an ack that never comes back stops the screencast for good, so
 			// this worker gives up on it like everything else on the vnc path
-			vncRun(a.ctx, vncActTO, page.ScreencastFrameAck(a.id))
+			vncRun(a.ctx, vncActTO, cmd(page.ScreencastFrameAck, page.ScreencastFrameAckParams{SessionID: a.id}))
 		}
 	}()
 }
@@ -620,7 +620,7 @@ func vncOpenMenu(x, y int) {
 	if brCtx() != nil {
 		js := fmt.Sprintf(`(function(){var e=document.elementFromPoint(%d,%d);`+
 			`if(!e)return "";var a=e.closest("a");return a&&a.href?a.href:""})()`, x, y)
-		vncRun(brCtx(), vncActTO, chromedp.Evaluate(js, &href))
+		vncRun(brCtx(), vncActTO, af(func(cx context.Context) error { return evalTo(cx, js, &href) }))
 	}
 	items := []string{"Back", "Forward", "Reload"}
 	if href != "" {
@@ -779,20 +779,20 @@ func vncZoom(delta float64) {
 // Set css zoom on the current page and re-register it for future navigations
 func vncApplyZoom(z float64) {
 	src := fmt.Sprintf("document.documentElement.style.zoom=%g", z)
-	vncDispatch(chromedp.ActionFunc(func(cx context.Context) error {
+	vncDispatch(af(func(cx context.Context) error {
 		vncSrv.Lock()
 		old := vncSrv.zoomScript
 		vncSrv.Unlock()
 		if old != "" {
-			page.RemoveScriptToEvaluateOnNewDocument(old).Do(cx)
+			chromedp.Call(cx, page.RemoveScriptToEvaluateOnNewDocument, page.RemoveScriptToEvaluateOnNewDocumentParams{Identifier: old})
 		}
-		id, err := page.AddScriptToEvaluateOnNewDocument(src).Do(cx)
+		r, err := chromedp.Call(cx, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{Source: src})
 		if err == nil {
 			vncSrv.Lock()
-			vncSrv.zoomScript = id
+			vncSrv.zoomScript = r.Identifier
 			vncSrv.Unlock()
 		}
-		return chromedp.Evaluate(src, nil).Do(cx)
+		return runIn(cx, chromedp.Evaluate[chromedp.Void](src))
 	}))
 }
 
@@ -850,7 +850,7 @@ func vncCastListen() {
 	if seen {
 		return
 	}
-	chromedp.ListenTarget(lctx, func(ev interface{}) {
+	chromedp.Listen(lctx, func(ev interface{}) {
 		// a dialog blocks its own tab whether or not we are looking at it, and
 		// the tab stays blocked once we switch back, so answer it either way
 		if e, ok := ev.(*page.EventJavascriptDialogOpening); ok {
@@ -867,13 +867,9 @@ func vncCastListen() {
 			select {
 			case vncSrv.ackCh <- vncAck{lctx, e.SessionID}:
 			default:
-				go vncRun(lctx, vncActTO, page.ScreencastFrameAck(e.SessionID))
+				go vncRun(lctx, vncActTO, cmd(page.ScreencastFrameAck, page.ScreencastFrameAckParams{SessionID: e.SessionID}))
 			}
-			b, err := base64.StdEncoding.DecodeString(e.Data)
-			if err != nil {
-				return
-			}
-			vncPublishJPEG(b)
+			vncPublishJPEG(e.Data)
 		case *page.EventFrameNavigated:
 			if e.Frame.ParentID == "" {
 				go vncSetURL(e.Frame.URL)
@@ -894,15 +890,20 @@ func vncCastStart() {
 	bc := brCtx()
 	var loc string
 	err := vncRun(bc, vncTabTO,
-		emulation.SetScrollbarsHidden(false), // a whole page capture hid them
-		emulation.SetDeviceMetricsOverride(int64(w), int64(h), 1, false),
-		chromedp.Location(&loc),
-		page.StartScreencast().
-			WithFormat(page.ScreencastFormatJpeg).
-			WithQuality(*defJpgQual).
-			WithMaxWidth(vncMaxDim).
-			WithMaxHeight(vncMaxDim).
-			WithEveryNthFrame(1),
+		cmd(emulation.SetScrollbarsHidden, emulation.SetScrollbarsHiddenParams{Hidden: false}), // a whole page capture hid them
+		metrics(int64(w), int64(h), 1),
+		af(func(cx context.Context) error {
+			var err error
+			loc, err = runT(cx, chromedp.Location())
+			return err
+		}),
+		cmd(page.StartScreencast, page.StartScreencastParams{
+			Format:        page.StartScreencastFormatJpeg,
+			Quality:       new(*defJpgQual),
+			MaxWidth:      vncMaxDim,
+			MaxHeight:     vncMaxDim,
+			EveryNthFrame: 1,
+		}),
 	)
 	if err != nil {
 		log.Printf("VNC: start screencast: %v", err)
@@ -912,9 +913,10 @@ func vncCastStart() {
 	// never produce a frame, so push one screenshot at the new size ourselves
 	go func() {
 		var shot []byte
-		err := vncRun(bc, vncTabTO, chromedp.ActionFunc(func(cx context.Context) error {
-			var err error
-			shot, err = page.CaptureScreenshot().WithFormat(page.CaptureScreenshotFormatJpeg).WithQuality(*defJpgQual).Do(cx)
+		err := vncRun(bc, vncTabTO, af(func(cx context.Context) error {
+			r, err := chromedp.Call(cx, page.CaptureScreenshot, page.CaptureScreenshotParams{
+				Format: page.CaptureScreenshotFormatJpeg, Quality: new(*defJpgQual)})
+			shot = r.Data
 			return err
 		}))
 		if err == nil && len(shot) > 0 {
@@ -932,7 +934,7 @@ func vncCastStop() {
 	if brCtx() == nil {
 		return
 	}
-	vncRun(brCtx(), vncActTO, page.StopScreencast())
+	vncRun(brCtx(), vncActTO, cmd(page.StopScreencast, cdp.Empty{}))
 	log.Printf("VNC: screencast stopped")
 }
 
@@ -948,7 +950,7 @@ func vncSuspend() {
 	on := vncSrv.casting
 	vncSrv.Unlock()
 	if first && on {
-		vncRun(brCtx(), vncActTO, page.StopScreencast())
+		vncRun(brCtx(), vncActTO, cmd(page.StopScreencast, cdp.Empty{}))
 	}
 }
 
@@ -1454,7 +1456,7 @@ func vncActivate(i int) {
 	w := vncSrv.barW
 	vncSrv.Unlock()
 	if on && old != nt {
-		vncRun(old.ctx, vncActTO, page.StopScreencast())
+		vncRun(old.ctx, vncActTO, cmd(page.StopScreencast, cdp.Empty{}))
 	}
 	setBrCtx(nt.ctx, nt.cncl)
 	if on {
@@ -1492,9 +1494,9 @@ func vncNewTab() {
 // but accept it as a new window, which headless has no real windows anyway.
 func vncAddTab() (int, error) {
 	var tid target.ID
-	err := vncRun(brCtx(), vncTabTO, chromedp.ActionFunc(func(cx context.Context) error {
-		id, err := target.CreateTarget("about:blank").WithNewWindow(true).Do(cx)
-		tid = id
+	err := vncRun(brCtx(), vncTabTO, af(func(cx context.Context) error {
+		r, err := chromedp.CallBrowser(cx, target.CreateTarget, target.CreateTargetParams{URL: "about:blank", NewWindow: new(true)})
+		tid = r.TargetID
 		return err
 	}))
 	if err != nil {
@@ -1542,7 +1544,7 @@ func vncCloseTab(i int) {
 	}
 	vncSrv.active = a
 	vncSrv.Unlock()
-	vncRun(t.ctx, vncTabTO, page.Close())
+	vncRun(t.ctx, vncTabTO, cmd(page.Close, cdp.Empty{}))
 	vncDropTab(t)
 	vncActivate(a)
 }
@@ -1616,7 +1618,7 @@ func vncWatchTargets() {
 			}
 		}
 	})
-	if err := vncRun(root, vncTabTO, target.SetDiscoverTargets(true)); err != nil {
+	if err := vncRun(root, vncTabTO, cmd(target.SetDiscoverTargets, target.SetDiscoverTargetsParams{Discover: true})); err != nil {
 		log.Printf("VNC: target discovery unavailable, falling back to polling: %v", err)
 	}
 }
@@ -1638,7 +1640,9 @@ func vncSelPoller() {
 // headless mode, so the selection is the closest useful thing.
 func vncSyncSelection() {
 	var sel string
-	err := vncRun(brCtx(), vncActTO, chromedp.Evaluate(`(document.getSelection()||'').toString().slice(0,65536)`, &sel))
+	err := vncRun(brCtx(), vncActTO, af(func(cx context.Context) error {
+		return evalTo(cx, `(document.getSelection()||'').toString().slice(0,65536)`, &sel)
+	}))
 	if err != nil {
 		return
 	}
@@ -1790,7 +1794,7 @@ func vncTabSync() {
 // single goroutine: one call that never returns and the session goes deaf to
 // every click and keystroke behind it, while the screencast keeps running and
 // makes it look alive.
-func vncRun(ctx context.Context, to time.Duration, acts ...chromedp.Action) error {
+func vncRun(ctx context.Context, to time.Duration, acts ...act) error {
 	if ctx == nil {
 		return errors.New("no browser")
 	}
@@ -1801,13 +1805,13 @@ func vncRun(ctx context.Context, to time.Duration, acts ...chromedp.Action) erro
 	// must never be the one to open it: the tab would go down with the timer.
 	// An empty Run does the opening, on the context that owns the tab.
 	if c := chromedp.FromContext(ctx); c == nil || c.Target == nil {
-		if err := chromedp.Run(ctx); err != nil {
+		if err := chromedp.Do(ctx); err != nil {
 			return err
 		}
 	}
 	tctx, cncl := context.WithTimeout(ctx, to)
 	defer cncl()
-	return chromedp.Run(tctx, acts...)
+	return chromedp.Do(tctx, acts...)
 }
 
 // chromedp's navigation actions do not return until the load event fires, and
@@ -1815,14 +1819,14 @@ func vncRun(ctx context.Context, to time.Duration, acts ...chromedp.Action) erro
 // frame, a streaming endpoint - never fires it. Chrome commits the navigation
 // either way and the url bar follows frameNavigated, so waiting buys the VNC
 // path nothing and costs it everything.
-func vncNav(u string) chromedp.Action {
-	return chromedp.ActionFunc(func(cx context.Context) error {
-		_, _, errText, _, err := page.Navigate(u).Do(cx)
+func vncNav(u string) act {
+	return af(func(cx context.Context) error {
+		r, err := chromedp.Call(cx, page.Navigate, page.NavigateParams{URL: u})
 		if err != nil {
 			return err
 		}
-		if errText != "" {
-			return fmt.Errorf("page load error %s", errText)
+		if r.ErrorText != "" {
+			return fmt.Errorf("page load error %s", r.ErrorText)
 		}
 		return nil
 	})
@@ -1838,16 +1842,17 @@ func vncTargets() ([]*target.Info, error) {
 	return chromedp.Targets(tctx)
 }
 
-func vncReload() chromedp.Action {
-	return chromedp.ActionFunc(func(cx context.Context) error {
-		return page.Reload().Do(cx)
+func vncReload() act {
+	return af(func(cx context.Context) error {
+		_, err := chromedp.Call(cx, page.Reload, page.ReloadParams{})
+		return err
 	})
 }
 
 // Step through session history, d is -1 for back and 1 for forward
-func vncHistory(d int64) chromedp.Action {
-	return chromedp.ActionFunc(func(cx context.Context) error {
-		cur, ents, err := page.GetNavigationHistory().Do(cx)
+func vncHistory(d int64) act {
+	return af(func(cx context.Context) error {
+		cur, ents, err := navHistory(cx)
 		if err != nil {
 			return err
 		}
@@ -1855,7 +1860,8 @@ func vncHistory(d int64) chromedp.Action {
 		if i < 0 || i >= int64(len(ents)) {
 			return nil // end of the history, not an error worth logging
 		}
-		return page.NavigateToHistoryEntry(ents[i].ID).Do(cx)
+		_, err = chromedp.Call(cx, page.NavigateToHistoryEntry, page.NavigateToHistoryEntryParams{EntryID: ents[i].ID})
+		return err
 	})
 }
 
@@ -1866,8 +1872,9 @@ func vncHistory(d int64) chromedp.Action {
 func vncDialog(ctx context.Context, e *page.EventJavascriptDialogOpening) {
 	ok := e.Type == page.DialogTypeAlert || e.Type == page.DialogTypeBeforeunload
 	log.Printf("VNC: %s dialog %q, answering %v", e.Type, e.Message, ok)
-	err := vncRun(ctx, vncActTO, chromedp.ActionFunc(func(cx context.Context) error {
-		return page.HandleJavaScriptDialog(ok).Do(cx)
+	err := vncRun(ctx, vncActTO, af(func(cx context.Context) error {
+		_, err := chromedp.Call(cx, page.HandleJavaScriptDialog, page.HandleJavaScriptDialogParams{Accept: ok})
+		return err
 	}))
 	if err != nil {
 		log.Printf("VNC: dialog: %v", err)
@@ -1916,7 +1923,7 @@ func vncCheckBrowser() {
 
 // ---- input ----
 
-func vncDispatch(a chromedp.Action) {
+func vncDispatch(a act) {
 	select {
 	case vncSrv.inputCh <- a:
 	default: // browser can't keep up, drop
@@ -1934,13 +1941,13 @@ func vncCoalesce(f func(*vncCoal)) {
 }
 
 // Replace the pending pointer position rather than queueing another one
-func vncDispatchMove(a chromedp.Action) {
+func vncDispatchMove(a act) {
 	vncCoalesce(func(c *vncCoal) { c.move = a })
 }
 
 // Add to the pending wheel rather than queueing another one. Position comes
 // from the newest event; chrome only needs somewhere sane to apply the scroll.
-func vncDispatchWheel(x, y, dx, dy float64, mod input.Modifier) {
+func vncDispatchWheel(x, y, dx, dy float64, mod chromedp.Modifier) {
 	vncCoalesce(func(c *vncCoal) {
 		c.whl, c.wx, c.wy, c.wmod = true, x, y, mod
 		c.wdx, c.wdy = c.wdx+dx, c.wdy+dy
@@ -1949,15 +1956,14 @@ func vncDispatchWheel(x, y, dx, dy float64, mod input.Modifier) {
 
 // Take whatever pointer state accumulated, wheel before move so the pointer
 // ends up where the viewer last put it
-func vncTakeCoal() []chromedp.Action {
+func vncTakeCoal() []act {
 	vncSrv.Lock()
 	c := vncSrv.coal
 	vncSrv.coal = vncCoal{}
 	vncSrv.Unlock()
-	var out []chromedp.Action
+	var out []act
 	if c.whl {
-		out = append(out, input.DispatchMouseEvent(input.MouseWheel, c.wx, c.wy).
-			WithDeltaX(c.wdx).WithDeltaY(c.wdy).WithModifiers(c.wmod))
+		out = append(out, wheel(c.wx, c.wy, c.wdx, c.wdy, int64(c.wmod)))
 	}
 	if c.move != nil {
 		out = append(out, c.move)
@@ -2068,7 +2074,7 @@ func vncKeyEvent(c *vncClient, down bool, ks uint32) {
 		return
 	}
 	if c.mods != 0 {
-		vncDispatch(chromedp.KeyEvent(keys, chromedp.KeyModifiers(input.Modifier(c.mods))))
+		vncDispatch(chromedp.KeyEvent(keys, chromedp.KeyModifiers(chromedp.Modifier(c.mods))))
 		return
 	}
 	vncDispatch(chromedp.KeyEvent(keys))
@@ -2114,15 +2120,15 @@ func vncQemuDispatch(c *vncClient, down bool, ks uint32, code string) {
 	if len(r) != 1 {
 		return
 	}
-	mods := input.Modifier(c.mods)
+	mods := chromedp.Modifier(c.mods)
 	for _, p := range kb.Encode(r[0]) {
-		isDown := p.Type == input.KeyDown || p.Type == input.KeyRawDown
+		isDown := p.Type == kb.KeyDown || p.Type == kb.KeyRawDown
 		if isDown != down {
 			continue
 		}
 		p.Code = code
-		p.Modifiers = mods
-		vncDispatch(chromedp.ActionFunc(func(cx context.Context) error { return p.Do(cx) }))
+		p.Modifiers = int64(mods)
+		vncDispatch(cmd(input.DispatchKeyEvent, *p))
 	}
 }
 
@@ -2131,13 +2137,13 @@ func vncModKeysym(c *vncClient, down bool, ks uint32) bool {
 	var mod int64
 	switch ks {
 	case 0xFFE1, 0xFFE2:
-		mod = int64(input.ModifierShift)
+		mod = int64(chromedp.ModifierShift)
 	case 0xFFE3, 0xFFE4:
-		mod = int64(input.ModifierCtrl)
+		mod = int64(chromedp.ModifierCtrl)
 	case 0xFFE9, 0xFFEA:
-		mod = int64(input.ModifierAlt)
+		mod = int64(chromedp.ModifierAlt)
 	case 0xFFE7, 0xFFE8, 0xFFEB, 0xFFEC:
-		mod = int64(input.ModifierMeta)
+		mod = int64(chromedp.ModifierMeta)
 	default:
 		return false
 	}
@@ -2152,7 +2158,7 @@ func vncModKeysym(c *vncClient, down bool, ks uint32) bool {
 // Browser level shortcuts, handled by us rather than passed to the page.
 // Returns true when the key was consumed.
 func vncShortcut(c *vncClient, ks uint32) bool {
-	alt := c.mods&int64(input.ModifierAlt) != 0
+	alt := c.mods&int64(chromedp.ModifierAlt) != 0
 	if alt {
 		switch ks {
 		case 0xFF51: // alt+left, back
@@ -2163,7 +2169,7 @@ func vncShortcut(c *vncClient, ks uint32) bool {
 			return true
 		}
 	}
-	if c.mods&int64(input.ModifierCtrl) == 0 {
+	if c.mods&int64(chromedp.ModifierCtrl) == 0 {
 		return false
 	}
 	switch ks {
@@ -2217,8 +2223,9 @@ func vncPaste() {
 		vncDrawBar(w)
 		return
 	}
-	vncDispatch(chromedp.ActionFunc(func(cx context.Context) error {
-		return input.InsertText(txt).Do(cx)
+	vncDispatch(af(func(cx context.Context) error {
+		_, err := chromedp.Call(cx, input.InsertText, input.InsertTextParams{Text: txt})
+		return err
 	}))
 }
 
@@ -2279,10 +2286,10 @@ func vncPointerEvent(c *vncClient, mask byte, x, y uint16) {
 		for _, bt := range []struct {
 			bit byte
 			b   input.MouseButton
-		}{{0x01, input.Left}, {0x02, input.Middle}, {0x04, input.Right}} {
+		}{{0x01, input.MouseButtonLeft}, {0x02, input.MouseButtonMiddle}, {0x04, input.MouseButtonRight}} {
 			if diff&bt.bit != 0 && mask&bt.bit == 0 {
-				vncDispatch(input.DispatchMouseEvent(input.MouseReleased, float64(x), 0).
-					WithButton(bt.b).WithClickCount(1))
+				vncDispatch(cmd(input.DispatchMouseEvent, input.DispatchMouseEventParams{Type: chromedp.MouseReleased,
+					X: float64(x), Button: bt.b, ClickCount: 1}))
 			}
 		}
 		if diff&0x01 != 0 && mask&0x01 != 0 { // left press in the ui strip
@@ -2322,38 +2329,38 @@ func vncPointerEvent(c *vncClient, mask byte, x, y uint16) {
 		dx, dy float64
 	}{{0x08, 0, -120}, {0x10, 0, 120}, {0x20, -120, 0}, {0x40, 120, 0}} {
 		if diff&wh.bit != 0 && mask&wh.bit != 0 {
-			vncDispatchWheel(fx, fy, wh.dx, wh.dy, input.Modifier(c.mods))
+			vncDispatchWheel(fx, fy, wh.dx, wh.dy, chromedp.Modifier(c.mods))
 		}
 	}
 	btns := []struct {
 		bit byte
 		b   input.MouseButton
-	}{{0x01, input.Left}, {0x02, input.Middle}, {0x04, input.Right}}
+	}{{0x01, input.MouseButtonLeft}, {0x02, input.MouseButtonMiddle}, {0x04, input.MouseButtonRight}}
 	moved := true
 	for _, bt := range btns {
 		if diff&bt.bit == 0 {
 			continue
 		}
 		moved = false
-		typ := input.MouseReleased
+		typ := chromedp.MouseReleased
 		if mask&bt.bit != 0 {
-			typ = input.MousePressed
+			typ = chromedp.MousePressed
 			c.clicks = c.clickCount(bt.bit, int(x), int(y))
 		}
-		vncDispatch(input.DispatchMouseEvent(typ, fx, fy).
-			WithButton(bt.b).WithClickCount(int64(c.clicks)).WithModifiers(input.Modifier(c.mods)))
+		vncDispatch(cmd(input.DispatchMouseEvent, input.DispatchMouseEventParams{Type: typ, X: fx, Y: fy,
+			Button: bt.b, ClickCount: int64(c.clicks), Modifiers: int64(c.mods)}))
 	}
 	if !moved {
 		return
 	}
-	held := input.None
+	held := input.MouseButtonNone
 	for _, bt := range btns {
 		if mask&bt.bit != 0 {
 			held = bt.b
 			break
 		}
 	}
-	vncDispatchMove(input.DispatchMouseEvent(input.MouseMoved, fx, fy).WithButton(held))
+	vncDispatchMove(cmd(input.DispatchMouseEvent, input.DispatchMouseEventParams{Type: chromedp.MouseMoved, X: fx, Y: fy, Button: held}))
 }
 
 // Chrome needs a real click count for double click to select a word or for

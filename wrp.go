@@ -334,8 +334,7 @@ func proxyServer(w http.ResponseWriter, r *http.Request) {
 	}
 	browserMu.Lock()
 	defer browserMu.Unlock()
-	var currentURL string
-	chromedp.Run(brCtx(), chromedp.Location(&currentURL))
+	currentURL, _ := chromedp.Run(brCtx(), chromedp.Location())
 	currentURL = strings.Replace(currentURL, "https://", "http://", 1)
 	if currentURL != strings.Replace(rq.url, "https://", "http://", 1) {
 		if dl := rq.navigate(); dl != nil {

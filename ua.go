@@ -9,7 +9,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"log"
 	"regexp"
 	"strings"
@@ -17,7 +16,6 @@ import (
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/fetch"
-	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 )
 
@@ -36,26 +34,29 @@ func uaInit(ctx context.Context) {
 	var md emulation.UserAgentMetadata
 	lctx, lcncl := context.WithCancel(ctx)
 	defer lcncl()
-	chromedp.ListenTarget(lctx, func(ev interface{}) {
+	chromedp.Listen(lctx, func(ev interface{}) {
 		if e, ok := ev.(*fetch.EventRequestPaused); ok {
-			go fetch.FulfillRequest(e.RequestID, 200).
-				WithResponseHeaders([]*fetch.HeaderEntry{{Name: "Content-Type", Value: "text/html"}}).
-				WithBody(base64.StdEncoding.EncodeToString([]byte("<html></html>"))).
-				Do(cdp.WithExecutor(ctx, chromedp.FromContext(ctx).Target))
+			go chromedp.Call(ctx, fetch.FulfillRequest, fetch.FulfillRequestParams{
+				RequestID:       e.RequestID,
+				ResponseCode:    200,
+				ResponseHeaders: []*fetch.HeaderEntry{{Name: "Content-Type", Value: "text/html"}},
+				Body:            []byte("<html></html>"),
+			})
 		}
 	})
 	err := vncRun(ctx, vncTabTO,
-		fetch.Enable().WithPatterns([]*fetch.RequestPattern{{URLPattern: uaProbe + "*"}}),
+		cmd(fetch.Enable, fetch.EnableParams{Patterns: []*fetch.RequestPattern{{URLPattern: uaProbe + "*"}}}),
 		chromedp.Navigate(uaProbe),
-		chromedp.Evaluate(`navigator.userAgent`, &ua),
-		chromedp.Evaluate(`navigator.userAgentData.getHighEntropyValues(["architecture",
-			"bitness", "formFactors", "fullVersionList", "model", "platformVersion", "wow64"])`, &md,
-			func(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) }),
-		fetch.Disable(),
+		af(func(ctx context.Context) error { return evalTo(ctx, `navigator.userAgent`, &ua) }),
+		af(func(ctx context.Context) error {
+			return evalTo(ctx, `navigator.userAgentData.getHighEntropyValues(["architecture",
+			"bitness", "formFactors", "fullVersionList", "model", "platformVersion", "wow64"])`, &md, chromedp.EvalAwaitPromise)
+		}),
+		cmd(fetch.Disable, cdp.Empty{}),
 		chromedp.Navigate("about:blank"),
 	)
 	if err != nil {
-		vncRun(ctx, vncTabTO, fetch.Disable(), chromedp.Navigate("about:blank"))
+		vncRun(ctx, vncTabTO, cmd(fetch.Disable, cdp.Empty{}), chromedp.Navigate("about:blank"))
 		log.Printf("Unable to read the browser's client hints: %v", err)
 	}
 	for _, l := range [][]*emulation.UserAgentBrandVersion{md.Brands, md.FullVersionList} {
@@ -72,11 +73,11 @@ func uaInit(ctx context.Context) {
 	case *userAgent != "" && err == nil:
 		uaOvr = uaFit(*userAgent, &md)
 	case *userAgent != "":
-		uaOvr = emulation.SetUserAgentOverride(*userAgent) // with empty hints
+		uaOvr = &emulation.SetUserAgentOverrideParams{UserAgent: *userAgent} // with empty hints
 	case err == nil:
 		// Chrome/159.0.0.0 like a real Chrome: headless-shell gives the full version
 		ua = regexp.MustCompile(`(Headless)?Chrome/(\d+)[\d.]*`).ReplaceAllString(ua, "Chrome/${2}.0.0.0")
-		uaOvr = emulation.SetUserAgentOverride(ua).WithUserAgentMetadata(&md)
+		uaOvr = &emulation.SetUserAgentOverrideParams{UserAgent: ua, UserAgentMetadata: &md}
 	default:
 		return // the browser's own
 	}
@@ -93,7 +94,7 @@ func uaInit(ctx context.Context) {
 // uaFit makes the browser's hints agree with a -ua agent: its Chrome version
 // and platform. The agent of another browser (no Chrome/) gets no hints.
 func uaFit(ua string, md *emulation.UserAgentMetadata) *emulation.SetUserAgentOverrideParams {
-	o := emulation.SetUserAgentOverride(ua)
+	o := &emulation.SetUserAgentOverrideParams{UserAgent: ua}
 	v := regexp.MustCompile(`Chrome/((\d+)[\d.]*)`).FindStringSubmatch(ua)
 	if v == nil {
 		return o
@@ -120,12 +121,13 @@ func uaFit(ua string, md *emulation.UserAgentMetadata) *emulation.SetUserAgentOv
 		}
 		if p.ch != md.Platform {
 			md.Platform, md.PlatformVersion, md.Model = p.ch, "", ""
-			o = o.WithPlatform(p.nav)
+			o.Platform = p.nav
 		}
 		break
 	}
 	md.Mobile = strings.Contains(ua, "Mobile")
-	return o.WithUserAgentMetadata(md)
+	o.UserAgentMetadata = md
+	return o
 }
 
 // uaApply sets the agent on the tab behind ctx, for the pages it loads next
@@ -133,7 +135,7 @@ func uaApply(ctx context.Context) {
 	if ctx == nil || uaOvr == nil {
 		return
 	}
-	if err := vncRun(ctx, vncTabTO, uaOvr); err != nil {
+	if err := vncRun(ctx, vncTabTO, cmd(emulation.SetUserAgentOverride, *uaOvr)); err != nil {
 		log.Printf("user agent not set on this tab: %v", err)
 	}
 }

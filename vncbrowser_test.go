@@ -45,7 +45,7 @@ func TestBrowserScroll(t *testing.T) {
 	// chromedp to bring the browser up
 	ctx, cncl := context.WithTimeout(brCtx(), 60*time.Second)
 	defer cncl()
-	if err := chromedp.Run(ctx, chromedp.Navigate(page.URL), chromedp.WaitReady("#end", chromedp.ByID)); err != nil {
+	if err := chromedp.Do(ctx, chromedp.Navigate(page.URL), chromedp.WaitReady(chromedp.ID("end"))); err != nil {
 		t.Fatalf("navigate: %v", err)
 	}
 
@@ -112,7 +112,7 @@ func TestBrowserSelectPopup(t *testing.T) {
 	selPopupInstall(brCtx())
 	ctx, cncl := context.WithTimeout(brCtx(), 60*time.Second)
 	defer cncl()
-	if err := chromedp.Run(ctx, chromedp.Navigate(srv.URL), chromedp.WaitReady("#s", chromedp.ByID)); err != nil {
+	if err := chromedp.Do(ctx, chromedp.Navigate(srv.URL), chromedp.WaitReady(chromedp.ID("s"))); err != nil {
 		t.Fatalf("navigate: %v", err)
 	}
 
@@ -151,8 +151,8 @@ func TestBrowserSelectPopup(t *testing.T) {
 	p.click(ox, oy+vncChromeH)
 	p.settle(fb, 3*time.Second)
 	var val, out string
-	chromedp.Run(ctx, chromedp.Evaluate(`document.getElementById('s').value`, &val))
-	chromedp.Run(ctx, chromedp.Evaluate(`document.getElementById('out').textContent`, &out))
+	chromedp.Do(ctx, evalInto(`document.getElementById('s').value`, &val))
+	chromedp.Do(ctx, evalInto(`document.getElementById('out').textContent`, &out))
 	if val != "Books" {
 		t.Fatalf("select value %q after picking the fourth row, want Books", val)
 	}
@@ -172,7 +172,7 @@ func TestBrowserSelectPopup(t *testing.T) {
 		p.click(zx, zy+vncChromeH)
 		time.Sleep(700 * time.Millisecond)
 		var d []float64
-		if err := chromedp.Run(ctx, chromedp.Evaluate(`(()=>{
+		if err := chromedp.Do(ctx, evalInto(`(()=>{
 			const s=document.querySelector('#s'),b=document.querySelector('body>div');
 			if(!b)return[];const r=s.getBoundingClientRect(),g=b.getBoundingClientRect();
 			return[g.left-r.left,g.top-r.bottom,g.width,r.width]})()`, &d)); err != nil || len(d) != 4 {
@@ -185,8 +185,8 @@ func TestBrowserSelectPopup(t *testing.T) {
 		if d[2] < d[3]-1 {
 			t.Errorf("zoom %v: listbox %.1f narrower than the select %.1f", z, d[2], d[3])
 		}
-		chromedp.Run(ctx, chromedp.Evaluate(`document.body.dispatchEvent(
-			new MouseEvent('mousedown',{bubbles:true}))`, nil)) // dismiss
+		chromedp.Do(ctx, chromedp.Evaluate[chromedp.Void](`document.body.dispatchEvent(
+			new MouseEvent('mousedown',{bubbles:true}))`)) // dismiss
 	}
 	vncApplyZoom(1)
 }
@@ -218,7 +218,7 @@ func TestIsmapSelectPopup(t *testing.T) {
 	selPopupInstall(brCtx())
 	ctx, cncl := context.WithTimeout(brCtx(), 60*time.Second)
 	defer cncl()
-	if err := chromedp.Run(ctx, chromedp.Navigate(srv.URL), chromedp.WaitReady("#s", chromedp.ByID)); err != nil {
+	if err := chromedp.Do(ctx, chromedp.Navigate(srv.URL), chromedp.WaitReady(chromedp.ID("s"))); err != nil {
 		t.Fatalf("navigate: %v", err)
 	}
 
@@ -227,7 +227,7 @@ func TestIsmapSelectPopup(t *testing.T) {
 		proxy: true, w: httptest.NewRecorder(), r: httptest.NewRequest("GET", "/", nil),
 	}
 	sx, sy, below := testRect(t, ctx, "#s")
-	if err := chromedp.Run(ctx, chromedp.MouseClickXY(float64(sx), float64(sy))); err != nil {
+	if err := chromedp.Do(ctx, chromedp.MouseClickXY(float64(sx), float64(sy))); err != nil {
 		t.Fatalf("click: %v", err)
 	}
 	rq.captureScreenshot()
@@ -257,7 +257,7 @@ func testRect(t *testing.T, ctx context.Context, sel string) (x, y, bottom int) 
 	var r []float64
 	js := fmt.Sprintf(`(()=>{const e=document.querySelector(%q);if(!e)return[];
 		const r=e.getBoundingClientRect();return[r.x+r.width/2,r.y+r.height/2,r.bottom]})()`, sel)
-	if err := chromedp.Run(ctx, chromedp.Evaluate(js, &r)); err != nil || len(r) != 3 {
+	if err := chromedp.Do(ctx, evalInto(js, &r)); err != nil || len(r) != 3 {
 		t.Fatalf("rect of %s: %v %v", sel, err, r)
 	}
 	return int(r[0]), int(r[1]), int(r[2])
@@ -385,7 +385,7 @@ func (p *protoConn) arrowDown() {
 
 func scrollTop(t *testing.T) {
 	t.Helper()
-	if err := chromedp.Run(brCtx(), chromedp.Evaluate("window.scrollTo(0, 0)", nil)); err != nil {
+	if err := chromedp.Do(brCtx(), chromedp.Evaluate[chromedp.Void]("window.scrollTo(0, 0)")); err != nil {
 		t.Fatalf("scroll to top: %v", err)
 	}
 }

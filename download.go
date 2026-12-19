@@ -51,7 +51,7 @@ func setupDownloads() {
 		}
 		dlCache.files = make(map[string]dlFile)
 	}
-	chromedp.ListenTarget(brCtx(), func(ev interface{}) {
+	chromedp.Listen(brCtx(), func(ev interface{}) {
 		switch e := ev.(type) {
 		case *browser.EventDownloadWillBegin:
 			log.Printf("Download started: %s (%s)", e.SuggestedFilename, e.GUID)
@@ -79,11 +79,11 @@ func setupDownloads() {
 			}
 		}
 	})
-	err := chromedp.Run(brCtx(),
-		browser.SetDownloadBehavior(browser.SetDownloadBehaviorBehaviorAllowAndName).
-			WithDownloadPath(dlDir).
-			WithEventsEnabled(true),
-	)
+	err := chromedp.Do(brCtx(), cmd(browser.SetDownloadBehavior, browser.SetDownloadBehaviorParams{
+		Behavior:      browser.SetDownloadBehaviorBehaviorAllowAndName,
+		DownloadPath:  dlDir,
+		EventsEnabled: new(true),
+	}))
 	if err != nil {
 		log.Printf("Warning: failed to set download behavior: %v", err)
 	}

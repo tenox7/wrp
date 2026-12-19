@@ -63,7 +63,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/chromedp/cdproto/input"
+	"github.com/chromedp/chromedp"
 )
 
 const (
@@ -614,7 +614,7 @@ func (t *sixTerm) relayout() {
 	t.apply()
 }
 
-const modCtrl = int64(input.ModifierCtrl)
+const modCtrl = int64(chromedp.ModifierCtrl)
 
 // A key from the terminal
 func (t *sixTerm) key(ks uint32, mods int64) {
@@ -666,16 +666,16 @@ func sixMods(p int) int64 {
 	p--
 	var m int64
 	if p&1 != 0 {
-		m |= int64(input.ModifierShift)
+		m |= int64(chromedp.ModifierShift)
 	}
 	if p&2 != 0 {
-		m |= int64(input.ModifierAlt)
+		m |= int64(chromedp.ModifierAlt)
 	}
 	if p&4 != 0 {
 		m |= modCtrl
 	}
 	if p&8 != 0 {
-		m |= int64(input.ModifierMeta)
+		m |= int64(chromedp.ModifierMeta)
 	}
 	return m
 }
@@ -970,7 +970,7 @@ func (p *sixParser) feed(x byte) {
 			p.st = psEsc
 		default:
 			if x >= 0x20 && x < 0x7f { // Esc and a letter: Alt (Meta) and the letter
-				p.key(uint32(x), int64(input.ModifierAlt))
+				p.key(uint32(x), int64(chromedp.ModifierAlt))
 			} else {
 				p.key(0xFF1B, 0)
 				p.ground(x)
@@ -1042,7 +1042,7 @@ func (p *sixParser) csiEnd(final byte) {
 			p.key(sixTilde[sixParam(par, 0, 0)], mods)
 			return
 		case final == 'Z':
-			p.key(0xFF09, int64(input.ModifierShift))
+			p.key(0xFF09, int64(chromedp.ModifierShift))
 			return
 		case sixFinal[final] != 0:
 			p.key(sixFinal[final], mods)

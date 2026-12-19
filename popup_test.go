@@ -94,7 +94,7 @@ func TestSelectCases(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			ctx, cncl := context.WithTimeout(brCtx(), 40*time.Second)
 			defer cncl()
-			if err := chromedp.Run(ctx, chromedp.Navigate(srv.URL+"/"+c.name),
+			if err := chromedp.Do(ctx, chromedp.Navigate(srv.URL+"/"+c.name),
 				chromedp.WaitReady("body")); err != nil {
 				t.Fatalf("navigate: %v", err)
 			}
@@ -124,7 +124,7 @@ func TestSelectCases(t *testing.T) {
 	t.Run("iframe-cross", func(t *testing.T) {
 		ctx, cncl := context.WithTimeout(brCtx(), 40*time.Second)
 		defer cncl()
-		if err := chromedp.Run(ctx, chromedp.Navigate(srv.URL+"/iframe-cross"),
+		if err := chromedp.Do(ctx, chromedp.Navigate(srv.URL+"/iframe-cross"),
 			chromedp.WaitReady("iframe")); err != nil {
 			t.Fatalf("navigate: %v", err)
 		}
@@ -132,7 +132,7 @@ func TestSelectCases(t *testing.T) {
 		var xy []float64
 		// the subframe cannot be reached from js, so aim at where its select is:
 		// 1px border, 30px body padding, ~22px tall select
-		if err := chromedp.Run(ctx, chromedp.Evaluate(`(()=>{
+		if err := chromedp.Do(ctx, evalInto(`(()=>{
 			const r=document.querySelector('iframe').getBoundingClientRect();
 			return[r.x+1+60,r.y+1+41]})()`, &xy)); err != nil {
 			t.Fatalf("frame rect: %v", err)
@@ -174,7 +174,7 @@ func runCase(t *testing.T, ctx context.Context, inFrame bool) caseResult {
 	  if(e&&e.closest&&e.closest('select')===s)return[x+` + frameOff(inFrame, "x") +
 		`,y+` + frameOff(inFrame, "y") + `]}
 	 return[]})()`
-	if err := chromedp.Run(ctx, chromedp.Evaluate(find, &xy)); err != nil || len(xy) != 2 {
+	if err := chromedp.Do(ctx, evalInto(find, &xy)); err != nil || len(xy) != 2 {
 		t.Fatalf("no reachable point on the select: %v %v", err, xy)
 	}
 	clickAt(ctx, xy[0], xy[1])
@@ -235,8 +235,8 @@ func runCase(t *testing.T, ctx context.Context, inFrame bool) caseResult {
 // selEval evaluates js where the select script runs: its isolated world, in
 // the page or in its first subframe. Each frame has its own copy of the world.
 func selEval(ctx context.Context, inFrame bool, js string, res interface{}) error {
-	return chromedp.Run(ctx, chromedp.ActionFunc(func(cx context.Context) error {
-		t, err := page.GetFrameTree().Do(cx)
+	return chromedp.Do(ctx, af(func(cx context.Context) error {
+		t, err := frameTree(cx)
 		if err != nil {
 			return err
 		}
@@ -247,13 +247,22 @@ func selEval(ctx context.Context, inFrame bool, js string, res interface{}) erro
 			}
 			f = t.ChildFrames[0].Frame
 		}
-		id, err := page.CreateIsolatedWorld(f.ID).WithWorldName(selWorld).Do(cx)
+		w, err := chromedp.Call(cx, page.CreateIsolatedWorld, page.CreateIsolatedWorldParams{FrameID: f.ID, WorldName: selWorld})
 		if err != nil {
 			return err
 		}
-		return chromedp.Evaluate(js, res, func(p *runtime.EvaluateParams) *runtime.EvaluateParams {
-			return p.WithContextID(id)
-		}).Do(cx)
+		r, err := chromedp.Call(cx, runtime.Evaluate, runtime.EvaluateParams{Expression: js,
+			ContextID: w.ExecutionContextID, ReturnByValue: new(true), AwaitPromise: new(true)})
+		if err != nil {
+			return err
+		}
+		if r.ExceptionDetails != nil {
+			return &chromedp.ExceptionError{ExceptionDetails: r.ExceptionDetails}
+		}
+		if res != nil && r.Result != nil && len(r.Result.Value) > 0 {
+			return json.Unmarshal(r.Result.Value, res)
+		}
+		return nil
 	}))
 }
 
@@ -321,19 +330,20 @@ func casePage(name string) string {
 }
 
 func clickAt(ctx context.Context, x, y float64) {
-	chromedp.Run(ctx, chromedp.ActionFunc(func(cx context.Context) error {
-		input.DispatchMouseEvent(input.MouseMoved, x, y).Do(cx)
-		input.DispatchMouseEvent(input.MousePressed, x, y).WithButton(input.Left).WithClickCount(1).Do(cx)
-		return input.DispatchMouseEvent(input.MouseReleased, x, y).WithButton(input.Left).WithClickCount(1).Do(cx)
+	chromedp.Do(ctx, af(func(cx context.Context) error {
+		chromedp.Call(cx, input.DispatchMouseEvent, input.DispatchMouseEventParams{Type: chromedp.MouseMoved, X: x, Y: y})
+		chromedp.Call(cx, input.DispatchMouseEvent, input.DispatchMouseEventParams{Type: chromedp.MousePressed, X: x, Y: y, Button: input.MouseButtonLeft, ClickCount: 1})
+		_, err := chromedp.Call(cx, input.DispatchMouseEvent, input.DispatchMouseEventParams{Type: chromedp.MouseReleased, X: x, Y: y, Button: input.MouseButtonLeft, ClickCount: 1})
+		return err
 	}))
 }
 
 func captureRGBA(t *testing.T, ctx context.Context) *image.RGBA {
 	t.Helper()
 	var b []byte
-	if err := chromedp.Run(ctx, chromedp.ActionFunc(func(cx context.Context) error {
-		var e error
-		b, e = page.CaptureScreenshot().WithFormat(page.CaptureScreenshotFormatPng).Do(cx)
+	if err := chromedp.Do(ctx, af(func(cx context.Context) error {
+		r, e := chromedp.Call(cx, page.CaptureScreenshot, page.CaptureScreenshotParams{Format: page.CaptureScreenshotFormatPng})
+		b = r.Data
 		return e
 	})); err != nil {
 		t.Fatalf("screenshot: %v", err)

@@ -134,9 +134,9 @@ func selPopupInstall(ctx context.Context) {
 	if ctx == nil {
 		return
 	}
-	err := vncRun(ctx, vncTabTO, chromedp.ActionFunc(func(cx context.Context) error {
-		_, err := page.AddScriptToEvaluateOnNewDocument(selPopupJS).
-			WithWorldName(selWorld).WithRunImmediately(true).Do(cx)
+	err := vncRun(ctx, vncTabTO, af(func(cx context.Context) error {
+		_, err := chromedp.Call(cx, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{
+			Source: selPopupJS, WorldName: selWorld, RunImmediately: new(true)})
 		return err
 	}))
 	if err != nil {

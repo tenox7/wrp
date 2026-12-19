@@ -89,7 +89,7 @@ type focusInfo struct {
 // a page that is not there: none.
 func focusNow(ctx context.Context) focusInfo {
 	var f focusInfo
-	if err := chromedp.Evaluate(focusJS, &f).Do(ctx); err != nil {
+	if err := evalTo(ctx, focusJS, &f); err != nil {
 		return focusInfo{Kind: "none"}
 	}
 	switch f.Kind {
@@ -103,11 +103,11 @@ func focusNow(ctx context.Context) focusInfo {
 // the tab's document: a new one after a new page (not a change of the
 // address within the page)
 func loaderID(ctx context.Context) cdp.LoaderID {
-	t, err := page.GetFrameTree().Do(ctx)
-	if err != nil || t.Frame == nil {
+	t, err := chromedp.Call(ctx, page.GetFrameTree, cdp.Empty{})
+	if err != nil || t.FrameTree == nil || t.FrameTree.Frame == nil {
 		return ""
 	}
-	return t.Frame.LoaderID
+	return t.FrameTree.Frame.LoaderID
 }
 
 // s in Latin-1 on one line: ? for the letters it has not, a space for a
@@ -147,8 +147,8 @@ func keysServer(w http.ResponseWriter, r *http.Request) {
 	defer browserMu.Unlock()
 	var f focusInfo
 	var l0, l1 cdp.LoaderID
-	acts := []chromedp.Action{
-		chromedp.ActionFunc(func(ctx context.Context) error {
+	acts := []act{
+		af(func(ctx context.Context) error {
 			l0 = loaderID(ctx)
 			return nil
 		}),
@@ -156,12 +156,12 @@ func keysServer(w http.ResponseWriter, r *http.Request) {
 	if k != "" {
 		acts = append(acts, waitNav(chromedp.KeyEvent(k)))
 	}
-	acts = append(acts, chromedp.ActionFunc(func(ctx context.Context) error {
+	acts = append(acts, af(func(ctx context.Context) error {
 		l1 = loaderID(ctx)
 		f = focusNow(ctx)
 		return nil
 	}))
-	if err := chromedp.Run(brCtx(), acts...); err != nil {
+	if err := chromedp.Do(brCtx(), acts...); err != nil {
 		log.Printf("%s Keys: %v\n", r.RemoteAddr, err)
 		f = focusInfo{Kind: "none"}
 	}

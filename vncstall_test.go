@@ -75,7 +75,7 @@ func TestBrowserStallNavigate(t *testing.T) {
 
 	// and the tab still takes input afterwards, which is the point
 	var ok string
-	if err := vncRun(brCtx(), vncActTO, chromedp.Evaluate(`"alive"`, &ok)); err != nil {
+	if err := vncRun(brCtx(), vncActTO, evalInto(`"alive"`, &ok)); err != nil {
 		t.Fatalf("browser stopped answering after the navigation: %v", err)
 	}
 	if ok != "alive" {
@@ -96,20 +96,21 @@ func TestBrowserStallDialog(t *testing.T) {
 	vncCastListen() // the dialog handler rides along with the screencast listener
 	time.Sleep(500 * time.Millisecond)
 
-	click := chromedp.ActionFunc(func(cx context.Context) error {
-		if err := input.DispatchMouseEvent(input.MousePressed, 100, 100).
-			WithButton(input.Left).WithClickCount(1).Do(cx); err != nil {
+	click := af(func(cx context.Context) error {
+		if _, err := chromedp.Call(cx, input.DispatchMouseEvent, input.DispatchMouseEventParams{
+			Type: chromedp.MousePressed, X: 100, Y: 100, Button: input.MouseButtonLeft, ClickCount: 1}); err != nil {
 			return err
 		}
-		return input.DispatchMouseEvent(input.MouseReleased, 100, 100).
-			WithButton(input.Left).WithClickCount(1).Do(cx)
+		_, err := chromedp.Call(cx, input.DispatchMouseEvent, input.DispatchMouseEventParams{
+			Type: chromedp.MouseReleased, X: 100, Y: 100, Button: input.MouseButtonLeft, ClickCount: 1})
+		return err
 	})
 	if err := vncRun(brCtx(), vncActTO, click); err != nil {
 		t.Fatalf("click never came back, the dialog was not answered: %v", err)
 	}
 
 	var ok string
-	if err := vncRun(brCtx(), vncActTO, chromedp.Evaluate(`"alive"`, &ok)); err != nil {
+	if err := vncRun(brCtx(), vncActTO, evalInto(`"alive"`, &ok)); err != nil {
 		t.Fatalf("tab still blocked after the dialog: %v", err)
 	}
 	if ok != "alive" {
@@ -148,7 +149,7 @@ func TestBrowserStallInput(t *testing.T) {
 	// the page paints as soon as chrome has it, load event or not
 	if !waitFor(10*time.Second, func() bool {
 		var u string
-		vncRun(brCtx(), vncActTO, chromedp.Evaluate(`location.pathname`, &u))
+		vncRun(brCtx(), vncActTO, evalInto(`location.pathname`, &u))
 		return u == "/hang"
 	}) {
 		t.Fatal("the url typed into the nav bar never opened")
@@ -156,12 +157,12 @@ func TestBrowserStallInput(t *testing.T) {
 
 	// now the part that used to be dead: everything queued behind that
 	// navigation, so no click ever reached the page again
-	vncRun(brCtx(), vncActTO, chromedp.Evaluate(
-		`document.body.onclick = () => document.title = "clicked"`, nil))
+	vncRun(brCtx(), vncActTO, chromedp.Evaluate[chromedp.Void](
+		`document.body.onclick = () => document.title = "clicked"`))
 	p.click(200, vncChromeH+200)
 	if !waitFor(15*time.Second, func() bool {
 		var title string
-		vncRun(brCtx(), vncActTO, chromedp.Evaluate(`document.title`, &title))
+		vncRun(brCtx(), vncActTO, evalInto(`document.title`, &title))
 		return title == "clicked"
 	}) {
 		t.Fatal("the click never reached the page, the input worker is wedged")
@@ -207,8 +208,8 @@ func TestBrowserStallScript(t *testing.T) {
 		t.Fatalf("navigate: %v", err)
 	}
 	st := time.Now()
-	err := vncRun(brCtx(), vncActTO, chromedp.Evaluate(
-		`var t=Date.now();while(Date.now()-t<600000);`, nil))
+	err := vncRun(brCtx(), vncActTO, chromedp.Evaluate[chromedp.Void](
+		`var t=Date.now();while(Date.now()-t<600000);`))
 	if err == nil {
 		t.Fatal("expected the runaway script to be given up on")
 	}

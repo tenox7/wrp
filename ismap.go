@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"image"
@@ -26,7 +27,6 @@ import (
 
 	"github.com/chromedp/cdproto/browser"
 	"github.com/chromedp/cdproto/emulation"
-	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/cdproto/target"
@@ -166,12 +166,14 @@ func winFlag(name, usage string) *winMode {
 }
 
 func minimize(ctx context.Context) error {
-	return vncRun(ctx, vncTabTO, chromedp.ActionFunc(func(cx context.Context) error {
-		id, _, err := browser.GetWindowForTarget().Do(cx)
+	return vncRun(ctx, vncTabTO, af(func(cx context.Context) error {
+		w, err := chromedp.Call(cx, browser.GetWindowForTarget, browser.GetWindowForTargetParams{})
 		if err != nil {
 			return err
 		}
-		return browser.SetWindowBounds(id, &browser.Bounds{WindowState: browser.WindowStateMinimized}).Do(cx)
+		_, err = chromedp.Call(cx, browser.SetWindowBounds, browser.SetWindowBoundsParams{
+			WindowID: w.WindowID, Bounds: &browser.Bounds{WindowState: browser.WindowStateMinimized}})
+		return err
 	}))
 }
 
@@ -185,7 +187,7 @@ func winMinimize(ctx context.Context) {
 	}
 	err := minimize(ctx)
 	if err == nil {
-		err = vncRun(ctx, vncTabTO, emulation.SetFocusEmulationEnabled(true))
+		err = vncRun(ctx, vncTabTO, cmd(emulation.SetFocusEmulationEnabled, emulation.SetFocusEmulationEnabledParams{Enabled: true}))
 	}
 	if err != nil {
 		log.Printf("Window not minimized: %v", err)
@@ -206,9 +208,9 @@ func winStart() {
 		return
 	}
 	var tid target.ID
-	err := vncRun(brCtx(), vncTabTO, chromedp.ActionFunc(func(cx context.Context) error {
-		id, err := target.CreateTarget("about:blank").WithNewWindow(true).Do(cx)
-		tid = id
+	err := vncRun(brCtx(), vncTabTO, af(func(cx context.Context) error {
+		r, err := chromedp.CallBrowser(cx, target.CreateTarget, target.CreateTargetParams{URL: "about:blank", NewWindow: new(true)})
+		tid = r.TargetID
 		return err
 	}))
 	if err != nil {
@@ -263,7 +265,7 @@ func chromedpStart() error {
 	// allocates once per context and closes the same channel on the way out,
 	// so the second attempt panics inside the allocator. There is nothing to
 	// limp on with either, so say what went wrong and stop.
-	if err := chromedp.Run(brCtx()); err != nil {
+	if err := chromedp.Do(brCtx()); err != nil {
 		brStop() // whatever did come up must not be left holding the profile
 		if strings.Contains(err.Error(), "SingletonLock") {
 			return fmt.Errorf("%v is in use by another browser, close it or use a different -profile", *userDataDir)
@@ -289,7 +291,7 @@ func cdpErrorf(format string, v ...any) {
 }
 
 // Determine what action to take
-func (rq *wrpReq) action() chromedp.Action {
+func (rq *wrpReq) action() act {
 	// Mouse Click
 	if rq.mouseX > 0 && rq.mouseY > 0 {
 		log.Printf("%s Mouse Click %d,%d\n", rq.r.RemoteAddr, rq.mouseX, rq.mouseY)
@@ -298,12 +300,12 @@ func (rq *wrpReq) action() chromedp.Action {
 			return waitNav(chromedp.MouseClickXY(x, y))
 		}
 		// a whole page is in a viewport as tall as the screen (fullHeight)
-		return waitNav(chromedp.ActionFunc(func(ctx context.Context) error {
+		return waitNav(af(func(ctx context.Context) error {
 			var top float64
 			if err := wrpEval(ctx, fmt.Sprintf(clickJS, y), &top); err != nil {
 				log.Printf("%s Not scrolled to the click: %v\n", rq.r.RemoteAddr, err)
 			}
-			return chromedp.MouseClickXY(x, y-top).Do(ctx)
+			return runIn(ctx, chromedp.MouseClickXY(x, y-top))
 		}))
 	}
 	// Buttons
@@ -333,7 +335,7 @@ func (rq *wrpReq) action() chromedp.Action {
 		case "Dn":
 			return chromedp.KeyEvent("\u0307")
 		case "All": // Select all
-			return chromedp.KeyEvent("a", chromedp.KeyModifiers(input.ModifierCtrl))
+			return chromedp.KeyEvent("a", chromedp.KeyModifiers(chromedp.ModifierCtrl))
 		}
 	}
 	// Keys
@@ -354,11 +356,11 @@ func (rq *wrpReq) action() chromedp.Action {
 // within the page ends the wait only when no new page follows it within a
 // quarter of a second. A click on the page itself costs a quarter of a second
 // too: that long a new page may take to be asked for.
-func waitNav(a chromedp.Action) chromedp.ActionFunc {
-	return func(ctx context.Context) error {
-		tree, err := page.GetFrameTree().Do(ctx)
+func waitNav(a act) act {
+	return af(func(ctx context.Context) error {
+		tree, err := frameTree(ctx)
 		if err != nil {
-			return a.Do(ctx)
+			return runIn(ctx, a)
 		}
 		top, cur := tree.Frame.ID, tree.Frame.URL // the URL without its #fragment
 		const (
@@ -370,7 +372,7 @@ func waitNav(a chromedp.Action) chromedp.ActionFunc {
 		ev := make(chan int, 64)
 		lctx, lcancel := context.WithCancel(ctx)
 		defer lcancel()
-		chromedp.ListenTarget(lctx, func(e interface{}) {
+		chromedp.Listen(lctx, func(e interface{}) {
 			n := 0
 			switch e := e.(type) {
 			case *page.EventFrameRequestedNavigation:
@@ -415,7 +417,7 @@ func waitNav(a chromedp.Action) chromedp.ActionFunc {
 				}
 			}
 		})
-		if err := a.Do(ctx); err != nil {
+		if err := runIn(ctx, a); err != nil {
 			return err
 		}
 		first := time.After(250 * time.Millisecond)
@@ -459,7 +461,7 @@ func waitNav(a chromedp.Action) chromedp.ActionFunc {
 				}
 			}
 		}
-	}
+	})
 }
 
 // Go one page back in the tab's history. chromedp.NavigateBack waits for a
@@ -467,14 +469,14 @@ func waitNav(a chromedp.Action) chromedp.ActionFunc {
 // back-forward cache: the request never ended, and as it held browserMu,
 // nothing else could use the browser either. This waits only until the page
 // is there, at most 10 seconds; captureScreenshot then waits for the render.
-func navigateBack() chromedp.ActionFunc {
+func navigateBack() act {
 	return navigateHistory(-1)
 }
 
 // navigateHistory goes d pages back (-1) or forward (1), as navigateBack
-func navigateHistory(d int64) chromedp.ActionFunc {
-	return func(ctx context.Context) error {
-		cur, entries, err := page.GetNavigationHistory().Do(ctx)
+func navigateHistory(d int64) act {
+	return af(func(ctx context.Context) error {
+		cur, entries, err := navHistory(ctx)
 		if err != nil {
 			return err
 		}
@@ -482,14 +484,14 @@ func navigateHistory(d int64) chromedp.ActionFunc {
 		if i < 0 || i >= int64(len(entries)) {
 			return nil // nothing to go to
 		}
-		tree, err := page.GetFrameTree().Do(ctx)
+		tree, err := frameTree(ctx)
 		if err != nil {
 			return err
 		}
 		done := make(chan struct{}, 1)
 		lctx, lcancel := context.WithTimeout(ctx, 10*time.Second)
 		defer lcancel()
-		chromedp.ListenTarget(lctx, func(ev interface{}) {
+		chromedp.Listen(lctx, func(ev interface{}) {
 			switch e := ev.(type) {
 			case *page.EventFrameNavigated: // also for a page from the cache
 				if e.Frame.ParentID != "" {
@@ -507,7 +509,7 @@ func navigateHistory(d int64) chromedp.ActionFunc {
 			default:
 			}
 		})
-		if err := page.NavigateToHistoryEntry(entries[i].ID).Do(ctx); err != nil {
+		if _, err := chromedp.Call(ctx, page.NavigateToHistoryEntry, page.NavigateToHistoryEntryParams{EntryID: entries[i].ID}); err != nil {
 			return err
 		}
 		select {
@@ -515,7 +517,7 @@ func navigateHistory(d int64) chromedp.ActionFunc {
 		case <-lctx.Done():
 		}
 		return nil
-	}
+	})
 }
 
 // botCheck tells what the page is: "check" for Akamai's bot check (Bot
@@ -542,14 +544,14 @@ const botCheck = `(() => {
 // empty (it measured 10 px): the page "stopped rendering". The log had chromedp's
 // "unhandled node event *dom.EventAdoptedStyleSheetsModified", from the
 // check's script (see cdpErrorf).
-func (rq *wrpReq) waitBotCheck() chromedp.ActionFunc {
-	return func(ctx context.Context) error {
+func (rq *wrpReq) waitBotCheck() act {
+	return af(func(ctx context.Context) error {
 		st := time.Now()
 		seen := false
 		for time.Since(st) < 10*time.Second {
 			var s string
 			ectx, cancel := context.WithTimeout(ctx, time.Second)
-			err := chromedp.Evaluate(botCheck, &s).Do(ectx)
+			err := evalTo(ectx, botCheck, &s)
 			cancel()
 			switch {
 			case !seen && (err != nil || s != "check"):
@@ -569,7 +571,7 @@ func (rq *wrpReq) waitBotCheck() chromedp.ActionFunc {
 		}
 		log.Printf("%s Bot check: no page after %v\n", rq.r.RemoteAddr, time.Since(st).Round(time.Second))
 		return nil
-	}
+	})
 }
 
 // Navigate to the desired URL, returns the downloaded file if one was triggered.
@@ -579,20 +581,20 @@ func (rq *wrpReq) waitBotCheck() chromedp.ActionFunc {
 func (rq *wrpReq) navigate() *dlFile {
 	wrpCach.stopConvs() // the browser gets the CPUs
 	resetDownloadState()
-	ctxErr(chromedp.Run(brCtx(), rq.waitBotCheck(), rq.action(), rq.waitBotCheck()), rq.w)
+	ctxErr(chromedp.Do(brCtx(), rq.waitBotCheck(), rq.action(), rq.waitBotCheck()), rq.w)
 	return waitForDownload()
 }
 
 // Handle context errors
 func ctxErr(err error, w io.Writer) {
 	// TODO: callers should have retry logic, perhaps create another function
-	// that takes ...chromedp.Action and retries with give up
+	// that takes ...act and retries with give up
 	if err == nil {
 		return
 	}
 	log.Printf("Context error: %s", err)
 	fmt.Fprintf(w, "Context error: %s<BR>\n", err)
-	if err.Error() != "context canceled" || brRoot().Err() == nil {
+	if !errors.Is(err, context.Canceled) || brRoot().Err() == nil {
 		return // one tab context went away, the browser itself is still there
 	}
 	vncCheckBrowser()
@@ -622,8 +624,8 @@ return true}).length`
 // loading, but it does not end the wait for the pictures: Chrome tells it once,
 // soon after a new page has loaded, and the pictures that a taller viewport
 // has just shown were still on their way (empty boxes on a whole page).
-func waitForRender() chromedp.ActionFunc {
-	return func(ctx context.Context) error {
+func waitForRender() act {
+	return af(func(ctx context.Context) error {
 		timeout := *delay
 		if timeout > 5*time.Second {
 			timeout = 5 * time.Second
@@ -631,7 +633,7 @@ func waitForRender() chromedp.ActionFunc {
 		ch := make(chan struct{}, 1)
 		lctx, lcancel := context.WithCancel(ctx)
 		defer lcancel()
-		chromedp.ListenTarget(lctx, func(ev interface{}) {
+		chromedp.Listen(lctx, func(ev interface{}) {
 			if e, ok := ev.(*page.EventLifecycleEvent); ok && e.Name == "networkAlmostIdle" {
 				select {
 				case ch <- struct{}{}:
@@ -642,8 +644,8 @@ func waitForRender() chromedp.ActionFunc {
 		// two frames at the new size: then the viewport is that size, and
 		// the lazy pictures in it have started to load
 		fctx, fcancel := context.WithTimeout(ctx, time.Second)
-		chromedp.Evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`, nil,
-			func(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) }).Do(fctx)
+		runIn(fctx, chromedp.Evaluate[chromedp.Void](`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`,
+			chromedp.EvalAwaitPromise))
 		fcancel()
 		idle := false
 		deadline := time.Now().Add(timeout)
@@ -654,8 +656,8 @@ func waitForRender() chromedp.ActionFunc {
 			default:
 			}
 			var ready bool
-			if err := chromedp.Evaluate(fmt.Sprintf(`(%v || document.readyState === "complete") && %s === 0`,
-				idle, fmt.Sprintf(pendingJS, "r.bottom<=0||r.top>=innerHeight")), &ready).Do(ctx); err != nil {
+			if err := evalTo(ctx, fmt.Sprintf(`(%v || document.readyState === "complete") && %s === 0`,
+				idle, fmt.Sprintf(pendingJS, "r.bottom<=0||r.top>=innerHeight")), &ready); err != nil {
 				return nil
 			}
 			if ready {
@@ -664,7 +666,7 @@ func waitForRender() chromedp.ActionFunc {
 			time.Sleep(100 * time.Millisecond)
 		}
 		return nil
-	}
+	})
 }
 
 // maxCapH: Chrome makes a screenshot at most 16384 device px tall (its
@@ -688,11 +690,11 @@ func captureTall(ctx context.Context, w, h int64, zoom float64) (image.Image, er
 	for y := int64(0); y < h; y += ph {
 		n := min(ph, h-y)
 		var b []byte
-		err := chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
-			var err error
-			b, err = page.CaptureScreenshot().WithFromSurface(true).WithCaptureBeyondViewport(true).
-				WithClip(&page.Viewport{Y: float64(y), Width: float64(w), Height: float64(n), Scale: 1}).
-				Do(ctx)
+		err := chromedp.Do(ctx, af(func(ctx context.Context) error {
+			r, err := chromedp.Call(ctx, page.CaptureScreenshot, page.CaptureScreenshotParams{
+				FromSurface: new(true), CaptureBeyondViewport: new(true),
+				Clip: &page.Viewport{Y: float64(y), Width: float64(w), Height: float64(n), Scale: 1}})
+			b = r.Data
 			return err
 		}))
 		if err != nil {
@@ -726,24 +728,24 @@ func captureTall(ctx context.Context, w, h int64, zoom float64) (image.Image, er
 // has: the page's scripts see what it does to the DOM, and nothing else. It
 // waits for a promise. The value goes to res, when res is not nil.
 func wrpEval(ctx context.Context, js string, res any) error {
-	tree, err := page.GetFrameTree().Do(ctx)
+	tree, err := frameTree(ctx)
 	if err != nil {
 		return err
 	}
 	// the world of that name in the frame: Chrome makes it once a page
-	id, err := page.CreateIsolatedWorld(tree.Frame.ID).WithWorldName(selWorld).Do(ctx)
+	w, err := chromedp.Call(ctx, page.CreateIsolatedWorld, page.CreateIsolatedWorldParams{FrameID: tree.Frame.ID, WorldName: selWorld})
 	if err != nil {
 		return err
 	}
-	v, exc, err := runtime.Evaluate(js).WithContextID(id).
-		WithReturnByValue(true).WithAwaitPromise(true).Do(ctx)
+	r, err := chromedp.Call(ctx, runtime.Evaluate, runtime.EvaluateParams{Expression: js,
+		ContextID: w.ExecutionContextID, ReturnByValue: new(true), AwaitPromise: new(true)})
 	if err != nil {
 		return err
 	}
-	if exc != nil {
-		return exc
+	if r.ExceptionDetails != nil {
+		return &chromedp.ExceptionError{ExceptionDetails: r.ExceptionDetails}
 	}
-	if res != nil && v != nil && len(v.Value) > 0 {
+	if v := r.Result; res != nil && v != nil && len(v.Value) > 0 {
 		return json.Unmarshal(v.Value, res)
 	}
 	return nil
@@ -807,10 +809,10 @@ func (rq *wrpReq) screenH() int64 {
 // contentH: the height of the page (CSS px), at least the viewport's
 func contentH(ctx context.Context) (int64, error) {
 	var c int64
-	err := chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
-		_, _, _, _, _, s, err := page.GetLayoutMetrics().Do(ctx)
+	err := chromedp.Do(ctx, af(func(ctx context.Context) error {
+		m, err := layout(ctx)
 		if err == nil {
-			c = int64(math.Ceil(s.Height))
+			c = int64(math.Ceil(m.CSSContentSize.Height))
 		}
 		return err
 	}))
@@ -828,9 +830,9 @@ func contentH(ctx context.Context) (int64, error) {
 // 10 px viewport.
 func fullHeight(ctx context.Context, w, sh, h int64, zoom float64) (int64, error) {
 	var low int64
-	err := chromedp.Run(ctx,
-		emulation.SetDeviceMetricsOverride(w, sh, zoom, false),
-		chromedp.ActionFunc(func(ctx context.Context) error {
+	err := chromedp.Do(ctx,
+		metrics(w, sh, zoom),
+		af(func(ctx context.Context) error {
 			fctx, cancel := context.WithTimeout(ctx, *delay+2*time.Second)
 			defer cancel()
 			return wrpEval(fctx, fmt.Sprintf(fullJS, delay.Milliseconds()), &low)
@@ -861,22 +863,26 @@ func (rq *wrpReq) captureScreenshot() {
 	full := rq.full() // slices too: the client asks for the slices it shows
 	w := int64(float64(rq.width) / rq.zoom)
 	bc := brCtx() // pin the tab for the whole capture
-	chromedp.Run(bc,
+	chromedp.Do(bc,
 		// the whole page has no scrollbar: there is nothing to scroll. Set
 		// before the page is measured, so it is measured at its full width.
-		emulation.SetScrollbarsHidden(full),
-		chromedp.ActionFunc(func(ctx context.Context) error {
+		cmd(emulation.SetScrollbarsHidden, emulation.SetScrollbarsHiddenParams{Hidden: full}),
+		af(func(ctx context.Context) error {
 			if err := wrpEval(ctx, fmt.Sprintf(pageModeJS, full), nil); err != nil {
 				log.Printf("%s Page mode not set: %v\n", rq.r.RemoteAddr, err)
 			}
 			return nil
 		}),
-		emulation.SetDeviceMetricsOverride(w, 10, rq.zoom, false),
-		chromedp.Location(&rq.url),
-		chromedp.ActionFunc(func(ctx context.Context) error {
-			_, _, _, _, _, s, err := page.GetLayoutMetrics().Do(ctx)
+		metrics(w, 10, rq.zoom),
+		af(func(ctx context.Context) error {
+			var err error
+			rq.url, err = runT(ctx, chromedp.Location())
+			return err
+		}),
+		af(func(ctx context.Context) error {
+			m, err := layout(ctx)
 			if err == nil {
-				h = int64(math.Ceil(s.Height))
+				h = int64(math.Ceil(m.CSSContentSize.Height))
 			}
 			return nil
 		}),
@@ -891,10 +897,10 @@ func (rq *wrpReq) captureScreenshot() {
 		height = h + 30 // the whole page in the viewport: its lazy pictures come
 	}
 	var foc focusInfo // for the form's kb: what has the keyboard
-	chromedp.Run(
-		bc, emulation.SetDeviceMetricsOverride(w, height, rq.zoom, false),
+	chromedp.Do(
+		bc, metrics(w, height, rq.zoom),
 		waitForRender(),
-		chromedp.ActionFunc(func(ctx context.Context) error {
+		af(func(ctx context.Context) error {
 			foc = focusNow(ctx)
 			return nil
 		}),
@@ -924,9 +930,9 @@ func (rq *wrpReq) captureScreenshot() {
 		tall, err = captureTall(bc, w, height, rq.zoom)
 		ctxErr(err, rq.w)
 	} else {
-		ctxErr(chromedp.Run(bc, chromedp.ActionFunc(func(ctx context.Context) error {
-			var err error
-			pngCap, err = page.CaptureScreenshot().Do(ctx)
+		ctxErr(chromedp.Do(bc, af(func(ctx context.Context) error {
+			r, err := chromedp.Call(ctx, page.CaptureScreenshot, page.CaptureScreenshotParams{})
+			pngCap = r.Data
 			return err
 		})), rq.w)
 	}
@@ -1101,9 +1107,8 @@ func mapServer(w http.ResponseWriter, r *http.Request) {
 	}
 	if rq.proxy {
 		bc := brCtx()
-		chromedp.Run(bc, waitForRender())
-		var loc string
-		chromedp.Run(bc, chromedp.Location(&loc))
+		chromedp.Do(bc, waitForRender())
+		loc, _ := chromedp.Run(bc, chromedp.Location())
 		loc = strings.Replace(loc, "https://", "http://", 1)
 		http.Redirect(w, r, loc, http.StatusFound)
 		return

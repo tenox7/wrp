@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/chromedp/cdproto/input"
+	"github.com/chromedp/chromedp"
 )
 
 // A terminal's screen, as far as the tests need it: the cursor, and the
@@ -284,7 +284,7 @@ func intsString(p []int) string {
 }
 
 func TestSixelParser(t *testing.T) {
-	ctrl, alt, shift := modCtrl, int64(input.ModifierAlt), int64(input.ModifierShift)
+	ctrl, alt, shift := modCtrl, int64(chromedp.ModifierAlt), int64(chromedp.ModifierShift)
 	for _, c := range []struct {
 		in   string
 		esc  bool
