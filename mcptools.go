@@ -481,15 +481,35 @@ func (t *mcpT) newTab(r *mcpRes, before map[target.ID]bool) bool {
 	return false
 }
 
+// mcpAttach attaches to tab id, at most vncTabTO. The tab belongs to the
+// context of its first Run, so that one has no deadline (see vncRun): a
+// cancel stops it. A popup of bot-detector.rebrowser.net never answered
+// chromedp's Runtime.enable.
+func mcpAttach(id target.ID) (context.Context, context.CancelFunc, error) {
+	nctx, ncncl := chromedp.NewContext(brRoot(), chromedp.WithTargetID(id))
+	done := make(chan error, 1)
+	go func() { done <- chromedp.Run(nctx) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			ncncl()
+			return nil, nil, err
+		}
+		return nctx, ncncl, nil
+	case <-time.After(vncTabTO):
+		ncncl()
+		return nil, nil, fmt.Errorf("tab %s does not answer", id)
+	}
+}
+
 // switchTo makes tab id the active one, attached once
 func (t *mcpT) switchTo(id target.ID) error {
 	mcpTabs.Lock()
 	c, ok := mcpTabs.ctx[id]
 	mcpTabs.Unlock()
 	if !ok || c.ctx.Err() != nil {
-		nctx, ncncl := chromedp.NewContext(brRoot(), chromedp.WithTargetID(id))
-		if err := chromedp.Run(nctx); err != nil {
-			ncncl()
+		nctx, ncncl, err := mcpAttach(id)
+		if err != nil {
 			return err
 		}
 		uaApply(nctx)

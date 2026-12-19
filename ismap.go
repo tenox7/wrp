@@ -229,6 +229,11 @@ func chromedpStart() error {
 		chromedp.Flag("headless", *headless == winHeadless),
 		chromedp.Flag("hide-scrollbars", false),
 		chromedp.Flag("enable-automation", false),
+		// chromedp's defaults that bot checks see (bot-detector.rebrowser.net):
+		// Chrome lets a page flood it with history.replaceState, and a page
+		// opens popups with no click. A click still opens one.
+		chromedp.Flag("disable-ipc-flooding-protection", false),
+		chromedp.Flag("disable-popup-blocking", false),
 		chromedp.Flag("disable-blink-features", "AutomationControlled"),
 		// Chrome draws only as much of the page as its tile memory holds
 		// (512 MB). A whole tall page in one picture (slices, or -height 0)
