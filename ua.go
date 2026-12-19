@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"regexp"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/fetch"
+	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 )
 
@@ -137,5 +139,61 @@ func uaApply(ctx context.Context) {
 	}
 	if err := vncRun(ctx, vncTabTO, cmd(emulation.SetUserAgentOverride, *uaOvr)); err != nil {
 		log.Printf("user agent not set on this tab: %v", err)
+		return
 	}
+	uaFrames(ctx)
+}
+
+// Target.sendMessageToTarget, which cdproto no longer has: the way to talk
+// to a session that is not flat
+type sendToTargetParams struct {
+	Message   string           `json:"message"`
+	SessionID target.SessionID `json:"sessionId"`
+}
+
+var sendToTarget = cdp.Command[sendToTargetParams, cdp.Empty]{Method: "Target.sendMessageToTarget"}
+
+// uaFrames sets the agent on the cross-site frames of the tab behind ctx.
+// Such a frame runs in a process of its own, which the tab's override does
+// not reach: its requests go out with the agent, but navigator.userAgent in
+// it, and in its workers, says HeadlessChrome. Cloudflare's Turnstile box is
+// such a frame, and it failed headless for that.
+//
+// Chrome holds each new frame and worker of the tab until it is told to run,
+// so a frame gets the agent before its first script. The sessions are not
+// flat: chromedp drops the messages of a flat session that it did not open,
+// and a session of its own cannot attach to a frame that is held. Frames in
+// those frames are not reached.
+func uaFrames(ctx context.Context) {
+	if err := vncRun(ctx, vncTabTO, cmd(target.SetAutoAttach, target.SetAutoAttachParams{
+		AutoAttach: true, WaitForDebuggerOnStart: true, Flatten: new(false)})); err != nil {
+		log.Printf("user agent not set on the frames of this tab: %v", err)
+		return
+	}
+	ovr, _ := json.Marshal(uaOvr)
+	setUA := `{"id":1,"method":"Emulation.setUserAgentOverride","params":` + string(ovr) + `}`
+	chromedp.Listen(ctx, func(ev any) {
+		e, ok := ev.(*target.EventAttachedToTarget)
+		if !ok || e.TargetInfo == nil {
+			return
+		}
+		var msgs []string
+		if e.TargetInfo.Type == "iframe" {
+			msgs = append(msgs, setUA)
+		}
+		if e.WaitingForDebugger {
+			msgs = append(msgs, `{"id":2,"method":"Runtime.runIfWaitingForDebugger"}`)
+		}
+		if len(msgs) == 0 {
+			return
+		}
+		go func() { // a listener must not run commands
+			for _, m := range msgs {
+				err := vncRun(ctx, vncActTO, cmd(sendToTarget, sendToTargetParams{Message: m, SessionID: e.SessionID}))
+				if err != nil && ctx.Err() == nil {
+					log.Printf("frame %s: %v", e.TargetInfo.TargetID, err)
+				}
+			}
+		}()
+	})
 }
