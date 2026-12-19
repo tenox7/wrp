@@ -215,6 +215,10 @@ $ wrp -ua="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (K
 
 WRP passes it headless. If it stays, use `-h=minimized`: the browser gets a minimized window.
 
+### Brave Origin asks for its licence
+
+WRP copies the licence from your own Brave Origin profile. Activate it there once: `wrp -b "/Applications/Brave Origin.app/Contents/MacOS/Brave Origin"`.
+
 ### Staying logged in to Gmail and other sites
 
 Use `-profile ~/.wrp-chrome` to persist cookies/logins between runs. Log in once with `-h=false`, then restart headless. Run WRP on the same machine you logged in on (the cookie key lives in the OS keychain).

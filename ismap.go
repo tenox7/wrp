@@ -252,8 +252,17 @@ func chromedpStart() error {
 	} else {
 		log.Printf("No browser detected, falling back to chromedp default lookup")
 	}
-	if *userDataDir != "" {
-		opts = append(opts, chromedp.UserDataDir(*userDataDir))
+	dir := *userDataDir
+	if isOrigin(*browserPath) {
+		if d, err := originLicence(dir); err != nil {
+			log.Printf("Brave Origin licence not copied: %v", err)
+		} else if d != "" {
+			log.Printf("Brave Origin licence copied from %s", originLocalState())
+			dir = d
+		}
+	}
+	if dir != "" {
+		opts = append(opts, chromedp.UserDataDir(dir))
 	}
 	if mcpOn() && !vncOn() {
 		opts = append(opts, chromedp.WindowSize(int(mcpW), int(mcpH)))

@@ -123,6 +123,10 @@ func brStop() {
 	if acncl != nil {
 		acncl()
 	}
+	if brTmpDir != "" {
+		os.RemoveAll(brTmpDir)
+		brTmpDir = ""
+	}
 }
 
 // log.Fatal skips deferred calls, so every exit after the browser is up has to
