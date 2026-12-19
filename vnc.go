@@ -1502,7 +1502,7 @@ func vncAddTab() (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	nctx, ncncl := chromedp.NewContext(brRoot(), chromedp.WithTargetID(tid))
+	nctx, ncncl := chromedp.NewContext(brRoot(), chromedp.WithTargetID(tid), chromedp.WithRuntimeDisabled())
 	if err := vncRun(nctx, vncTabTO, vncNav("about:blank")); err != nil {
 		ncncl()
 		return 0, err
@@ -1764,7 +1764,7 @@ func vncTabSync() {
 		vncActivate(ai)
 	}
 	for _, ti := range adopt {
-		nctx, ncncl := chromedp.NewContext(brRoot(), chromedp.WithTargetID(ti.TargetID))
+		nctx, ncncl := chromedp.NewContext(brRoot(), chromedp.WithTargetID(ti.TargetID), chromedp.WithRuntimeDisabled())
 		uaApply(nctx) // its first page already went out with the browser's own
 		winMinimize(nctx)
 		selPopupInstall(nctx)
@@ -1900,7 +1900,7 @@ func vncCheckBrowser() {
 		return // another goroutine got here first
 	}
 	log.Printf("VNC: lost the browser (%v), starting a new one", root.Err())
-	nctx, ncncl := chromedp.NewContext(actx, chromedp.WithErrorf(cdpErrorf))
+	nctx, ncncl := chromedp.NewContext(actx, chromedp.WithErrorf(cdpErrorf), chromedp.WithRuntimeDisabled())
 	setBrRoot(nctx, ncncl)
 	if err := vncRun(nctx, vncTabTO, vncNav("about:blank")); err != nil {
 		// cancel it: a context whose browser never started panics the

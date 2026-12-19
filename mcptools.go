@@ -490,7 +490,7 @@ func (t *mcpT) newTab(r *mcpRes, before map[target.ID]bool) bool {
 // cancel stops it. A popup of bot-detector.rebrowser.net never answered
 // chromedp's Runtime.enable.
 func mcpAttach(id target.ID) (context.Context, context.CancelFunc, error) {
-	nctx, ncncl := chromedp.NewContext(brRoot(), chromedp.WithTargetID(id))
+	nctx, ncncl := chromedp.NewContext(brRoot(), chromedp.WithTargetID(id), chromedp.WithRuntimeDisabled())
 	done := make(chan error, 1)
 	go func() { done <- chromedp.Do(nctx) }()
 	select {

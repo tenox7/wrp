@@ -217,7 +217,7 @@ func winStart() {
 		log.Printf("Window not minimized, no new window: %v", err)
 		return
 	}
-	nctx, ncncl := chromedp.NewContext(brRoot(), chromedp.WithTargetID(tid))
+	nctx, ncncl := chromedp.NewContext(brRoot(), chromedp.WithTargetID(tid), chromedp.WithRuntimeDisabled())
 	if err := vncRun(nctx, vncTabTO); err != nil {
 		ncncl()
 		log.Printf("Window not minimized, new window: %v", err)
@@ -259,7 +259,7 @@ func chromedpStart() error {
 		opts = append(opts, chromedp.WindowSize(int(mcpW), int(mcpH)))
 	}
 	actx, acncl = chromedp.NewExecAllocator(context.Background(), opts...)
-	setBrRoot(chromedp.NewContext(actx, chromedp.WithErrorf(cdpErrorf)))
+	setBrRoot(chromedp.NewContext(actx, chromedp.WithErrorf(cdpErrorf), chromedp.WithRuntimeDisabled()))
 	// Start the browser here rather than on the first request that needs it.
 	// A context whose browser failed to start cannot be used again: chromedp
 	// allocates once per context and closes the same channel on the way out,
