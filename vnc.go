@@ -2244,7 +2244,7 @@ func vncEditKey(ks uint32) {
 	vncSrv.Lock()
 	switch {
 	case ks == 0xFF0D || ks == 0xFF8D: // enter - navigate
-		u := vncSrv.edit
+		u := strings.TrimSpace(vncSrv.edit)
 		if u == "" { // nothing typed, just drop focus
 			vncSrv.focused = false
 			vncSrv.edit = vncSrv.urlText
