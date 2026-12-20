@@ -222,16 +222,27 @@ func (rq *wrpReq) baseTag() string {
 	return ""
 }
 
+// navURL is what the url box asks for: a URL starting with http:// or
+// https://, in any case and with spaces around it from a paste, or else a
+// search for the words. One letter is left as it is, as before.
+func navURL(u string) string {
+	u = strings.TrimSpace(u)
+	if lower := strings.ToLower(u); strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		return u
+	}
+	if len(u) > 1 {
+		return *searchEng + url.QueryEscape(u)
+	}
+	return u
+}
+
 func (rq *wrpReq) parseForm() {
 	rq.r.ParseForm()
 	rq.wrpMode = rq.r.FormValue("m")
 	if rq.wrpMode == "" {
 		rq.wrpMode = *wrpMode
 	}
-	rq.url = rq.r.FormValue("url")
-	if len(rq.url) > 1 && !strings.HasPrefix(rq.url, "http") {
-		rq.url = *searchEng + url.QueryEscape(rq.url)
-	}
+	rq.url = navURL(rq.r.FormValue("url"))
 	// TODO: implement atoiOrZero
 	rq.width, _ = strconv.ParseInt(rq.r.FormValue("w"), 10, 64)
 	rq.height, _ = strconv.ParseInt(rq.r.FormValue("h"), 10, 64)
