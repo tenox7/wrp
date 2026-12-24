@@ -48,6 +48,7 @@ Different modes have different uses. ISMAP mode will be better for the flashy mo
 * **Picture test** (`/archaic-test`): a sample page as a test image, for a client that times its images to choose their type, like Archaic. The log shows the test: its start and its result come from the client, in the request header `X-Archaic-Note`. See `pictest.go`.
 * **Keys as you type** (`/keys`): a client with its own window, like [Archaic](https://github.com/tenox7/archaic), sends keys as they are typed, and WRP types them into the page with no new image. The form's hidden `kb` says what has the keyboard (`text`, `password` or `none`). WRP logs only how many keys came. See `keys.go`.
 * **Live updates** (`since=V`): a client that keeps the slices, like [Archaic](https://github.com/tenox7/archaic), asks what changed on the page, and gets only those parts. See `live.go`.
+* **Drag** (`m=`): such a client sends mouse events (button down, moves, up), so a map on the page moves with the pointer. See `mouse.go`.
 * **C**olors for GIFs come with a letter for the dither: `d` dithers everything, `n` nothing, and for 2 colors `p` (default) dithers only photos so text stays sharp. 216 is not dithered by default (`216n`), the others are (`256d`).
 * Do not use client browser history-back, instead use the **Bk** button in the app.
 * You can re-capture the screenshot without reloading the page by using **St** (Stop). This is useful if the page didn't render fully before the screenshot was taken.
