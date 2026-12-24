@@ -173,6 +173,9 @@ Unfortunately Google Cloud Run forces you to use HTTPS, which likely won't work 
 -ua  user agent, override the default "headless" agent (only for ismap mode)
 -s   delay/sleep after page is rendered before screenshot is taken (default 2s)
 -b   browser executable path (e.g., for Brave Browser)
+-idle     leave the page for about:blank after this long without a request, eg 5m, so
+          that it does not use CPU. A click on it opens it again (default 0, never;
+          not with -vnc and -mcp)
 -profile  Chrome user-data dir, persists cookies/logins and the session between runs
 -mcp      MCP server for AI agents: stdio, or http (at /mcp on -l)
 -mcpg     MCP browser viewport, WxH (default 1280x800)
