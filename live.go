@@ -26,6 +26,10 @@ package main
 // client then asks again. A client that closes the connection (a click,
 // a key, a scroll to other slices) ends the question.
 //
+// With &w=MS the client waits MS milliseconds at most: WRP then says
+// "nothing" when it saw no sign of a change in that time. A client asks
+// so in a drag (mouse.go): the pointer's next place waits for the answer.
+//
 // The answer (Content-Type application/x-wrp-live):
 //
 //	"ABU1"          4 bytes
@@ -92,7 +96,7 @@ package main
 // client's time: a client that needed 2 s for an update gets the next
 // one 2 s after its question at the soonest, with the page as it then is.
 // The first answers do not wait (liveBurst), so a typed letter shows at
-// once.
+// once. Nor do the answers in a drag (liveHand): the user asked for them.
 //
 // Not with -vnc or -sixel: they have the viewport, and the screencast.
 
@@ -652,6 +656,16 @@ func liveSent(r *http.Request, path string, y, h int, ver uint32, any bool) {
 	c.sent, c.path, c.y, c.h, c.ver, c.any = time.Now(), path, y, h, ver, any
 }
 
+// liveHand: the client's hand is on the page (mouse events, mouse.go).
+// The answers to its next questions do not wait, and the time that the
+// mouse events took is not the client's.
+func liveHand(r *http.Request) {
+	liveClients.Lock()
+	defer liveClients.Unlock()
+	c := liveClientOf(r)
+	c.credit, c.at, c.sent = liveBurst, time.Now(), time.Time{}
+}
+
 func liveWrite(w http.ResponseWriter, body []byte) {
 	w.Header()["Date"] = nil // fewer bytes on a slow line
 	w.Header().Set("Content-Type", liveType)
@@ -710,6 +724,10 @@ func liveServer(w http.ResponseWriter, r *http.Request) {
 		pace += fmt.Sprintf(", held %vms", wait.Milliseconds())
 	}
 	end := st.Add(liveHold)
+	short := false // w=: the client waits this long at most
+	if ms, err := strconv.Atoi(q.Get("w")); err == nil && ms > 0 {
+		end, short = st.Add(min(time.Duration(ms)*time.Millisecond, liveHold)), true
+	}
 	looks, signs, tiles := 0, 0, 0 // signs: the looks that a sign of a change started
 	left := func() {               // the client closed the connection: it has other work
 		log.Printf("%s Live %s y=%d h=%d since=%d: the client left after %vms, %d looks (%d for a sign)\n", r.RemoteAddr, r.URL.Path, y, h, since,
@@ -753,12 +771,15 @@ func liveServer(w http.ResponseWriter, r *http.Request) {
 			say(what, ver, fmt.Sprintf(", %d rectangles, %d bytes, %d looks (%d for a sign), %d tiles%s", nr, len(body), looks, signs, tiles, pace))
 			return
 		}
-		if !time.Now().Before(end) {
+		nothing := func() {
 			lp.px.RLock()
 			ver := lp.ver
 			lp.px.RUnlock()
 			liveWrite(w, liveHead('n', ver, 0))
 			say('n', ver, fmt.Sprintf(", %d looks (%d for a sign)", looks, signs))
+		}
+		if !time.Now().Before(end) {
+			nothing()
 			return
 		}
 		// a sign of a change, or the time for a look with no sign
@@ -774,6 +795,10 @@ func liveServer(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-lp.dead:
 		case <-t.C:
+			if short { // no sign in the client's time: it asks again, and WRP looks then
+				nothing()
+				return
+			}
 			lp.seq.Add(1) // look at the rows again
 			lp.byRe.Store(false)
 		case <-lp.sig:
@@ -821,6 +846,7 @@ func (c *wrpCache) signLive() {
 // stopLive ends the live updates of the kept pages: the browser goes to
 // a new page, or WRP makes a new picture. The caller has browserMu.
 func (c *wrpCache) stopLive() {
+	mouseLetGo() // a button that a client left down on the page (mouse.go)
 	cast := false
 	c.Lock()
 	for _, e := range c.imgs {

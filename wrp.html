@@ -11,10 +11,11 @@
             <INPUT TYPE="SUBMIT" NAME="Fn" VALUE="St">
             <INPUT TYPE="SUBMIT" NAME="Fn" VALUE="Re">
             {{/* lv: this WRP tells a client that asks what changed on the
-                 page (live.go). Archaic draws a button in its place: live
-                 updates on or off (off: it does not ask). Other browsers
-                 send it back: not used */}}
-            {{ if .Live }}<INPUT TYPE="HIDDEN" NAME="lv" VALUE="1">{{ end }}
+                 page (live.go). 2: it also takes the client's mouse events,
+                 for a drag (mouse.go). Archaic draws a button in its place:
+                 live updates on or off (off: it does not ask). Other
+                 browsers send it back: not used */}}
+            {{ if .Live }}<INPUT TYPE="HIDDEN" NAME="lv" VALUE="2">{{ end }}
             {{ if not .Slices }}
             <INPUT TYPE="SUBMIT" NAME="Fn" VALUE="Up">
             <INPUT TYPE="SUBMIT" NAME="Fn" VALUE="Dn">

@@ -1184,6 +1184,10 @@ func imgServerMap(w http.ResponseWriter, r *http.Request) {
 		liveServer(w, r)
 		return
 	}
+	if r.URL.Query().Has("m") { // mouse events for the page (mouse.go)
+		mouseServer(w, r)
+		return
+	}
 	log.Printf("%s IMG Request for %s\n", r.RemoteAddr, r.URL.Path)
 	logNote(r)
 	if f, ok := wrpCach.getFull(r.URL.Path); ok {
