@@ -174,6 +174,9 @@ func keysServer(w http.ResponseWriter, r *http.Request) {
 	if k != "" && tabSync() { // a key opened a tab, or closed this one (tabs.go)
 		f, np = focusInfo{Kind: "none"}, true
 	}
+	if k != "" {
+		liveHand(r) // the next live answers do not wait (live.go)
+	}
 	fmt.Fprint(w, keysAnswer(f, np))
 }
 

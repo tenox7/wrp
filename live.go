@@ -100,7 +100,10 @@ package main
 // client's time: a client that needed 2 s for an update gets the next
 // one 2 s after its question at the soonest, with the page as it then is.
 // The first answers do not wait (liveBurst), so a typed letter shows at
-// once. Nor do the answers in a drag (liveHand): the user asked for them.
+// once. Nor do the answers in a drag or after a key (liveHand): the user
+// asked for them. WRP cannot see all of the user's pauses (live updates
+// off and on), and a pause looks like slow work: so no answer waits
+// longer than liveWaitMax.
 //
 // Not with -vnc or -sixel: they have the viewport, and the screencast.
 
@@ -137,10 +140,11 @@ const (
 	liveAct       = 2 * time.Second        // this long after the client's key or mouse event, no tile is a blinker
 	liveEcho      = 250 * time.Millisecond // a frame this soon after WRP's screenshot comes from it
 	liveRecheck   = 1500 * time.Millisecond
-	liveCastPx    = 64   // the screencast's frames: as small as this
-	liveShare     = 0.5  // the part of a client's time that the answers may take
-	liveBurst     = 2.0  // seconds of answers that do not wait
-	liveSliceMin  = 1024 // an answer of fewer bytes is not compared with the slice
+	liveCastPx    = 64              // the screencast's frames: as small as this
+	liveShare     = 0.5             // the part of a client's time that the answers may take
+	liveBurst     = 2.0             // seconds of answers that do not wait
+	liveWaitMax   = 5 * time.Second // an answer waits this long at most
+	liveSliceMin  = 1024            // an answer of fewer bytes is not compared with the slice
 	liveVerHeader = "X-Wrp-Ver"
 	liveType      = "application/x-wrp-live"
 	liveMagic     = "ABU1"
@@ -645,7 +649,7 @@ func liveArrive(r *http.Request, path string, y, h int, since uint32) (wait, tur
 	c.at = now
 	if !c.sent.IsZero() && c.path == path && c.y == y && c.h == h && (c.any || c.ver == since) {
 		turn = min(now.Sub(c.sent), 30*time.Second)
-		c.credit -= turn.Seconds()
+		c.credit = max(c.credit-turn.Seconds(), -liveWaitMax.Seconds()*liveShare)
 	}
 	c.sent = time.Time{}
 	if c.credit < 0 {
@@ -663,9 +667,9 @@ func liveSent(r *http.Request, path string, y, h int, ver uint32, any bool) {
 	c.sent, c.path, c.y, c.h, c.ver, c.any = time.Now(), path, y, h, ver, any
 }
 
-// liveHand: the client's hand is on the page (mouse events, mouse.go).
-// The answers to its next questions do not wait, and the time that the
-// mouse events took is not the client's.
+// liveHand: the client's hand is on the page (mouse events, mouse.go;
+// keys, keys.go). The answers to its next questions do not wait, and the
+// time that the events took is not the client's.
 func liveHand(r *http.Request) {
 	liveClients.Lock()
 	defer liveClients.Unlock()
