@@ -548,13 +548,13 @@ func main() {
 	}
 
 	srv.Addr = *addr
-	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv.Handler = idleHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "CONNECT" {
 			pageServer(w, r)
 			return
 		}
 		http.DefaultServeMux.ServeHTTP(w, r)
-	})
+	}))
 	if *mcpMode == "stdio" {
 		if sessSet["l"] {
 			go func() {

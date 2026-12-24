@@ -501,7 +501,7 @@ func navigateHistory(d int64) act {
 		if err != nil {
 			return err
 		}
-		i := cur + d
+		i := idleSkip(entries, cur+d, d)
 		if i < 0 || i >= int64(len(entries)) {
 			return nil // nothing to go to
 		}
@@ -605,6 +605,10 @@ func (rq *wrpReq) navigate() *dlFile {
 	resetDownloadState()
 	// the tabs that pages open: see tabs.go
 	click := rq.mouseX > 0 && rq.mouseY > 0
+	if click || rq.buttons != "" || rq.keys != "" {
+		idleWake() // the action is for the page that WRP left (idle.go)
+	}
+	idleTab = nil
 	if tabSync() && (click || rq.buttons != "" || rq.keys != "") {
 		return nil // WRP's tab is another one: the action was for the page before
 	}

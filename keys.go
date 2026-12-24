@@ -145,6 +145,9 @@ func keysServer(w http.ResponseWriter, r *http.Request) {
 	log.Printf("%s Keys to the page: %d\n", r.RemoteAddr, utf8.RuneCountInString(k))
 	browserMu.Lock()
 	defer browserMu.Unlock()
+	if k != "" {
+		idleWake() // the keys are for the page that WRP left (idle.go)
+	}
 	var f focusInfo
 	var l0, l1 cdp.LoaderID
 	acts := []act{
