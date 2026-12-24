@@ -299,7 +299,7 @@ func (lp *livePage) shot(t0, t1 int) (img image.Image, d0 int, err error) {
 	var b []byte
 	browserMu.Lock()
 	defer browserMu.Unlock()
-	if lp.gone() || lp.ctx != brCtx() {
+	if lp.gone() || lp.ctx != brCtx() || tabGone(lp.ctx) {
 		return nil, 0, errLiveGone
 	}
 	err = vncRun(lp.ctx, vncTabTO, af(func(ctx context.Context) error {

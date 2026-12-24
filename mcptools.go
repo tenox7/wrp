@@ -448,16 +448,7 @@ func (t *mcpT) pageIDs() map[target.ID]bool {
 // targets: the tabs, not the browser's own pages (Brave Origin's purchase
 // dialog) or devtools
 func (t *mcpT) targets() ([]*target.Info, error) {
-	ctx, cncl := context.WithTimeout(brRoot(), vncTabTO)
-	defer cncl()
-	infos, err := chromedp.Targets(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(infos, func(ti *target.Info) bool {
-		return ti.Type != "page" || strings.HasPrefix(ti.URL, "chrome") || strings.HasPrefix(ti.URL, "brave:") ||
-			strings.HasPrefix(ti.URL, "devtools:")
-	}), nil
+	return pageTargets()
 }
 
 // newTab: a tab the page opened from this one (a link to _blank,

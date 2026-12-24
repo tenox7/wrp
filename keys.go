@@ -170,7 +170,11 @@ func keysServer(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "max-age=0")
 	w.Header().Set("Expires", "-1")
 	w.Header().Set("Pragma", "no-cache")
-	fmt.Fprint(w, keysAnswer(f, l0 != l1))
+	np := l0 != l1
+	if k != "" && tabSync() { // a key opened a tab, or closed this one (tabs.go)
+		f, np = focusInfo{Kind: "none"}, true
+	}
+	fmt.Fprint(w, keysAnswer(f, np))
 }
 
 // the request, for the log: the keys only counted, as they may be a

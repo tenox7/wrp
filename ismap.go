@@ -322,8 +322,8 @@ func (rq *wrpReq) action() act {
 		}
 		// a whole page is in a viewport as tall as the screen (fullHeight)
 		return waitNav(af(func(ctx context.Context) error {
-			var top float64
-			if err := wrpEval(ctx, fmt.Sprintf(clickJS, y), &top); err != nil {
+			top, err := scrollToClick(ctx, y)
+			if err != nil {
 				log.Printf("%s Not scrolled to the click: %v\n", rq.r.RemoteAddr, err)
 			}
 			return runIn(ctx, chromedp.MouseClickXY(x, y-top))
@@ -603,7 +603,25 @@ func (rq *wrpReq) navigate() *dlFile {
 	wrpCach.stopConvs() // the browser gets the CPUs
 	wrpCach.stopLive()  // the page of the kept picture goes
 	resetDownloadState()
-	ctxErr(chromedp.Do(brCtx(), rq.waitBotCheck(), rq.action(), rq.waitBotCheck()), rq.w)
+	// the tabs that pages open: see tabs.go
+	click := rq.mouseX > 0 && rq.mouseY > 0
+	if tabSync() && (click || rq.buttons != "" || rq.keys != "") {
+		return nil // WRP's tab is another one: the action was for the page before
+	}
+	if rq.buttons == "Bk" && !click && tabBack() {
+		return nil // the tab closed: the page behind it shows
+	}
+	err := chromedp.Do(brCtx(), rq.waitBotCheck(), rq.action(), rq.waitBotCheck())
+	if tabSync() {
+		if errors.Is(err, chromedp.ErrTargetDetached) {
+			err = nil // the action closed the tab: that is no error
+		}
+		if err := vncRun(brCtx(), 20*time.Second, rq.waitBotCheck(), waitForRender()); err != nil {
+			log.Printf("%s The other tab: %v\n", rq.r.RemoteAddr, err)
+		}
+		tabSync() // a tab for a download closes when the download starts
+	}
+	ctxErr(err, rq.w)
 	return waitForDownload()
 }
 
@@ -811,8 +829,29 @@ pass()})`
 
 // clickJS: a click at y (CSS px) of a whole page picture: the page is scrolled
 // to have it in the middle of the screen. The value is how far it scrolled.
+// The page gets two frames for that, or clickFrames ms.
 const clickJS = `new Promise(function(r){scrollTo({top:Math.max(0,%g-innerHeight/2),left:0,behavior:'instant'});` +
-	`requestAnimationFrame(function(){requestAnimationFrame(function(){r(scrollY)})})})`
+	`var d=0;function f(){if(!d){d=1;r(scrollY)}}setTimeout(f,%d);` +
+	`requestAnimationFrame(function(){requestAnimationFrame(f)})})`
+
+const clickFrames = 300 // ms
+
+// scrollToClick scrolls a whole page for a click at y (clickJS), and gives
+// how far it scrolled. It never waits long: a hidden page draws no frames,
+// and its timers are slow. That is a page that opened a tab in front of
+// itself (a link to _blank). A click on it waited for ever, and WRP with it.
+func scrollToClick(ctx context.Context, y float64) (float64, error) {
+	var top float64
+	fctx, cancel := context.WithTimeout(ctx, clickFrames*time.Millisecond+time.Second)
+	err := wrpEval(fctx, fmt.Sprintf(clickJS, y, clickFrames), &top)
+	cancel()
+	if err != nil && ctx.Err() == nil { // it has scrolled: where to
+		fctx, cancel = context.WithTimeout(ctx, time.Second)
+		err = wrpEval(fctx, `scrollY`, &top)
+		cancel()
+	}
+	return top, err
+}
 
 // full: a picture of the whole page (h=0, or slices), not of the screen
 func (rq *wrpReq) full() bool {

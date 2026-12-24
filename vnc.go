@@ -1913,6 +1913,7 @@ func vncCheckBrowser() {
 	setupDownloads()
 	uaApply(brCtx())
 	selPopupInstall(brCtx())
+	tabDialogs(brCtx())
 	if vncOn() {
 		vncWatchTargets() // the old listener died with the old browser
 	}

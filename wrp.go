@@ -499,6 +499,7 @@ func main() {
 	defer brStop()
 	setupDownloads()
 	selPopupInstall(brCtx())
+	tabDialogs(brCtx())
 	if vncOn() {
 		vncStart()
 	} else {

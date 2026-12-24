@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/http"
@@ -42,6 +43,10 @@ var dlCache struct {
 	files map[string]dlFile
 }
 
+// setupDownloads: the browser saves each download in dlDir, and tells of
+// it. WRP asks the browser, not its tab: a tab tells only of the downloads
+// that start in it. So a download in a tab that a page opened did not come
+// (a link to _blank, tabs.go).
 func setupDownloads() {
 	if dlDir == "" {
 		var err error
@@ -51,7 +56,7 @@ func setupDownloads() {
 		}
 		dlCache.files = make(map[string]dlFile)
 	}
-	chromedp.Listen(brCtx(), func(ev interface{}) {
+	chromedp.ListenBrowser(brRoot(), func(ev interface{}) {
 		switch e := ev.(type) {
 		case *browser.EventDownloadWillBegin:
 			log.Printf("Download started: %s (%s)", e.SuggestedFilename, e.GUID)
@@ -79,10 +84,13 @@ func setupDownloads() {
 			}
 		}
 	})
-	err := chromedp.Do(brCtx(), cmd(browser.SetDownloadBehavior, browser.SetDownloadBehaviorParams{
-		Behavior:      browser.SetDownloadBehaviorBehaviorAllowAndName,
-		DownloadPath:  dlDir,
-		EventsEnabled: new(true),
+	err := vncRun(brRoot(), vncTabTO, af(func(ctx context.Context) error {
+		_, err := chromedp.CallBrowser(ctx, browser.SetDownloadBehavior, browser.SetDownloadBehaviorParams{
+			Behavior:      browser.SetDownloadBehaviorBehaviorAllowAndName,
+			DownloadPath:  dlDir,
+			EventsEnabled: new(true),
+		})
+		return err
 	}))
 	if err != nil {
 		log.Printf("Warning: failed to set download behavior: %v", err)
