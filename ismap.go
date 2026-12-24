@@ -42,6 +42,7 @@ type cachedImg struct {
 	// need it (conv, see pageconv.go).
 	full image.Image
 	conv *pageConv
+	live *livePage // conv's live updates (live.go), or nil
 	typ  string
 	jq   int
 }
@@ -72,6 +73,16 @@ func (c *wrpCache) addConv(path string, conv *pageConv, jq int) {
 	c.Lock()
 	defer c.Unlock()
 	c.imgs[path] = cachedImg{conv: conv, typ: "gif", jq: jq}
+}
+
+// addLive: the page kept at path has live updates
+func (c *wrpCache) addLive(path string, lp *livePage) {
+	c.Lock()
+	defer c.Unlock()
+	if e, ok := c.imgs[path]; ok {
+		e.live = lp
+		c.imgs[path] = e
+	}
 }
 
 func (c *wrpCache) getFull(path string) (cachedImg, bool) {
@@ -124,6 +135,7 @@ func (c *wrpCache) stopConvs() {
 
 func (c *wrpCache) clear() {
 	c.stopConvs()
+	c.stopLive()
 	c.Lock()
 	defer c.Unlock()
 	c.imgs = make(map[string]cachedImg)
@@ -589,6 +601,7 @@ func (rq *wrpReq) waitBotCheck() act {
 // its empty page.
 func (rq *wrpReq) navigate() *dlFile {
 	wrpCach.stopConvs() // the browser gets the CPUs
+	wrpCach.stopLive()  // the page of the kept picture goes
 	resetDownloadState()
 	ctxErr(chromedp.Do(brCtx(), rq.waitBotCheck(), rq.action(), rq.waitBotCheck()), rq.w)
 	return waitForDownload()
@@ -980,6 +993,7 @@ func (rq *wrpReq) captureScreenshot() {
 			c := newPageConv(i, rq.nColors, rq.dither)
 			c.name = rq.r.RemoteAddr + " " + imgPath
 			wrpCach.addConv(imgPath, c, int(rq.jQual))
+			wrpCach.addLive(imgPath, newLivePage(bc, c, w, height, rq.zoom))
 			go c.background()
 		} else {
 			wrpCach.addFull(imgPath, i, rq.imgType, int(rq.jQual))
@@ -1127,6 +1141,10 @@ func mapServer(w http.ResponseWriter, r *http.Request) {
 
 // TODO: merge this with html mode IMGZ
 func imgServerMap(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Has("since") { // a question about changes (live.go)
+		liveServer(w, r)
+		return
+	}
 	log.Printf("%s IMG Request for %s\n", r.RemoteAddr, r.URL.Path)
 	logNote(r)
 	if f, ok := wrpCach.getFull(r.URL.Path); ok {
@@ -1172,9 +1190,15 @@ func sliceServer(w http.ResponseWriter, r *http.Request, f cachedImg) {
 		if q.Has("h") {
 			h, _ = strconv.Atoi(q.Get("h"))
 		}
-		if f.conv != nil {
+		switch {
+		case f.live != nil: // the rows as they are now, and their version
+			var ver uint32
+			if i, ver = f.live.rows(y, h); i != nil {
+				w.Header().Set(liveVerHeader, strconv.FormatUint(uint64(ver), 10))
+			}
+		case f.conv != nil:
 			i = f.conv.rows(y, h)
-		} else {
+		default:
 			i = cut(i, y, h)
 		}
 		if i == nil {

@@ -159,6 +159,7 @@ func keysServer(w http.ResponseWriter, r *http.Request) {
 	acts = append(acts, af(func(ctx context.Context) error {
 		l1 = loaderID(ctx)
 		f = focusNow(ctx)
+		wrpCach.signLive() // the live updates look at the page (live.go)
 		return nil
 	}))
 	if err := chromedp.Do(brCtx(), acts...); err != nil {

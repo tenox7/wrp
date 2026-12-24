@@ -175,6 +175,7 @@ type uiData struct {
 	Slices     bool
 	Focus      string // what has the keyboard on the page: text, password, none (keys.go)
 	Archaic    bool   // the client is Archaic: no ad for it
+	Live       bool   // WRP tells what changes on this page (live.go): the form says so, with lv
 }
 
 // Parameters for HTML print function
@@ -311,6 +312,7 @@ func (rq *wrpReq) printUI(p uiParams) {
 		Slices:     rq.slices,
 		Focus:      p.focus,
 		Archaic:    strings.HasPrefix(rq.r.UserAgent(), "Archaic/"),
+		Live:       rq.slices && !vncOn(),
 	}
 	if data.Focus == "" {
 		data.Focus = "none"
