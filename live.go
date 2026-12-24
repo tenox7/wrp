@@ -87,7 +87,11 @@ package main
 // goes out (a menu that opens and closes). From the second one in a row,
 // the tile is a blinker: WRP then sends a flip of it only liveBlink after
 // the last one. A change to other pixels (a typed letter) goes out at
-// once, and the tile is no blinker again.
+// once, and the tile is no blinker again. What the client does itself is
+// no blinker's work: for liveAct after its key or mouse event, a flip
+// goes out as any change. A box dragged forth and back flips its tiles
+// too: held back, their old pixels stayed on the client's screen until
+// the next look, 10 s later.
 //
 // Slow clients. WRP measures a client by what it does: the time from the
 // start of an answer to the client's next question is the time the
@@ -130,6 +134,7 @@ const (
 	liveQuiet     = 80 * time.Millisecond  // after a sign: no look until the page is still this long,
 	liveSettle    = 300 * time.Millisecond //  or this long has passed
 	liveBlink     = 5 * time.Second        // a blinker's flips are this far apart
+	liveAct       = 2 * time.Second        // this long after the client's key or mouse event, no tile is a blinker
 	liveEcho      = 250 * time.Millisecond // a frame this soon after WRP's screenshot comes from it
 	liveRecheck   = 1500 * time.Millisecond
 	liveCastPx    = 64   // the screencast's frames: as small as this
@@ -167,6 +172,7 @@ type livePage struct {
 	flips []uint8      // how many times in a row it changed back to them
 	last  []time.Time  // when its last flip went out
 
+	act    atomic.Int64  // when the client last did something on the page (a key, a mouse event), in ms
 	seq    atomic.Uint64 // counts the signs of a change
 	sig    chan struct{} // a sign came
 	ack    atomic.Int64  // the screencast frame to acknowledge, or -1
@@ -389,6 +395,7 @@ func (lp *livePage) look(y, h int) (int, error) {
 	end := min((k1+1)*bandRows, c.h)
 	n := 0
 	now := time.Now()
+	acting := now.UnixMilli()-lp.act.Load() < liveAct.Milliseconds() // the client's own doing: no blinker
 	lp.px.Lock()
 	nv := lp.ver + 1
 	for ya := k0 * bandRows; ya < end; ya += liveTile {
@@ -405,7 +412,7 @@ func (lp *livePage) look(y, h int) (int, error) {
 			}
 			i := ya/liveTile*lp.tw + tx
 			was := liveHash(c.out, xa, xb, ya, yb, 0)
-			if liveHash(t.out, xa, xb, ya, yb, t0) == lp.prev[i] { // a flip
+			if !acting && liveHash(t.out, xa, xb, ya, yb, t0) == lp.prev[i] { // a flip
 				if lp.flips[i] >= 1 && now.Sub(lp.last[i]) < liveBlink {
 					continue // a blinker: later
 				}
@@ -831,13 +838,15 @@ func liveServer(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// signLive: the client typed keys into the page: the live updates look
-// at it again. The caller has browserMu.
+// signLive: the client did something on the page (keys, a mouse event):
+// the live updates look at it again, and for liveAct no tile is a
+// blinker. The caller has browserMu.
 func (c *wrpCache) signLive() {
 	c.Lock()
 	defer c.Unlock()
 	for _, e := range c.imgs {
 		if e.live != nil && !e.live.gone() {
+			e.live.act.Store(time.Now().UnixMilli())
 			e.live.sign()
 		}
 	}
