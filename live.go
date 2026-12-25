@@ -38,7 +38,8 @@ package main
 //	                'n' nothing changed
 //	                's' too much changed: get the slices again
 //	                'p' the page is not the one of the picture (a new
-//	                    page, or a new height): get WRP's picture again
+//	                    page, or a new height, see below): get WRP's
+//	                    picture again
 //	                'x' no live updates for this picture
 //	version         4 bytes, the high byte first: the rows asked for are
 //	                at this version, once the rectangles are in
@@ -105,6 +106,17 @@ package main
 // off and on), and a pause looks like slow work: so no answer waits
 // longer than liveWaitMax.
 //
+// A new height. Many pages change their height again and again while they
+// load: ads and pictures come, a list grows. For a new picture WRP
+// measures the page in other viewports, and that changes the height once
+// more: DuckDuckGo's results loaded 6 times in a row. So the picture stays,
+// and its rows are updated as they are. The live page (livejs.go) learns
+// the new height, and WRP makes the kept page as high (fit), its new rows
+// when a client asks for them (raw). Archaic can't do that: it gets 'p'
+// when the height did not change for liveFit, but only once for a page, a
+// second time when the page is twice as high then, and again when its user
+// did something (heightNew). At the third 'p' it gives up its live updates.
+//
 // Not with -vnc or -sixel: they have the viewport, and the screencast.
 
 import (
@@ -144,6 +156,9 @@ const (
 	liveShare     = 0.5             // the part of a client's time that the answers may take
 	liveBurst     = 2.0             // seconds of answers that do not wait
 	liveWaitMax   = 5 * time.Second // an answer waits this long at most
+	liveFit       = time.Second     // a new height of the page counts when it is this old
+	liveFitMax    = 300000          // rows: the kept page grows no higher
+	liveRawRows   = 1024            // new rows of the kept page are looked at this many at a time
 	liveSliceMin  = 1024            // an answer of fewer bytes is not compared with the slice
 	liveVerHeader = "X-Wrp-Ver"
 	liveType      = "application/x-wrp-live"
@@ -153,16 +168,21 @@ const (
 var _ = [1]int{}[bandRows%liveTile+liveTile%8]
 
 type livePage struct {
-	conv   *pageConv
+	conv   *pageConv       // px guards it: fit puts another one there
 	ctx    context.Context // the tab the picture is of
 	name   string          // for the log
 	cssW   int64           // the picture's width and height in CSS px
 	cssH   int64
 	zoom   float64
 	unit   int64        // this many CSS px are a whole number of pixels: a screenshot starts and ends at a multiple
-	vw, vh int64        // the viewport when the picture was made, and
-	ch     int64        //  the page's height (CSS px),
+	vw, vh int64        // the viewport when the picture was made,
 	loader cdp.LoaderID //  and its document
+	ch     int64        // the page's height (CSS px), since
+	chAt   time.Time    //  when,
+	ch0    int64        //  and when the picture was made
+	tall   bool         // the viewport was as high as the page: fit makes it higher too,
+	fits   int          //  once: some pages are always a little higher than the viewport
+	top    atomic.Int64 // the live page shows the page from here (CSS px), -1: not known
 	blind  bool         // rows of the picture are below the viewport: no sign of a change there
 	tw     int          // tiles in a row
 
@@ -175,6 +195,8 @@ type livePage struct {
 	prev  []uint64     // the hash of its pixels before its last change, 0: it did not change yet
 	flips []uint8      // how many times in a row it changed back to them
 	last  []time.Time  // when its last flip went out
+	raw   []bool       // for each band: it is new (fit), and WRP did not look at it yet
+	addr  string       // the page's address, when WRP looked at it last
 
 	act    atomic.Int64  // when the client last did something on the page (a key, a mouse event), in ms
 	seq    atomic.Uint64 // counts the signs of a change
@@ -205,11 +227,13 @@ func newLivePage(ctx context.Context, c *pageConv, cssW, cssH int64, zoom float6
 		conv: c, ctx: ctx, name: c.name, cssW: cssW, cssH: cssH, zoom: zoom, unit: liveUnit(zoom),
 		tw:  (c.w + liveTile - 1) / liveTile,
 		chk: make([]uint64, nb), ver: 1,
+		raw: make([]bool, nb),
 		sig: make(chan struct{}, 1), dead: make(chan struct{}),
 	}
 	nt := lp.tw * ((c.h + liveTile - 1) / liveTile)
 	lp.tver, lp.prev, lp.flips, lp.last = make([]uint32, nt), make([]uint64, nt), make([]uint8, nt), make([]time.Time, nt)
 	lp.seq.Store(1)
+	lp.top.Store(-1)
 	lp.ack.Store(-1)
 	err := vncRun(ctx, vncActTO, af(func(ctx context.Context) error {
 		m, err := layout(ctx)
@@ -218,6 +242,7 @@ func newLivePage(ctx context.Context, c *pageConv, cssW, cssH int64, zoom float6
 		}
 		lp.vw, lp.vh = int64(m.CSSVisualViewport.ClientWidth), int64(m.CSSVisualViewport.ClientHeight)
 		lp.ch = int64(math.Ceil(m.CSSContentSize.Height))
+		lp.ch0, lp.chAt = lp.ch, time.Now()
 		lp.loader = loaderID(ctx)
 		return nil
 	}))
@@ -226,6 +251,7 @@ func newLivePage(ctx context.Context, c *pageConv, cssW, cssH int64, zoom float6
 		return nil
 	}
 	lp.blind = cssH > lp.vh
+	lp.tall = cssH == lp.vh
 	lctx, cancel := context.WithCancel(ctx)
 	lp.unhear = cancel
 	chromedp.Listen(lctx, func(ev any) {
@@ -303,31 +329,42 @@ var errLiveGone = errors.New("the page is not the one of the picture")
 
 // shot takes a screenshot of pixel rows t0 up to t1 of the page as it is
 // now. The picture it returns starts at pixel row d0 of the page, at or
-// above t0. errLiveGone: the tab shows another page, or the page has
-// another size. It starts the screencast, if it does not run.
+// above t0. errLiveGone: the tab shows another page, or in another
+// viewport. A new height goes to lp.ch. It starts the screencast, if it does not run.
 func (lp *livePage) shot(t0, t1 int) (img image.Image, d0 int, err error) {
 	u := float64(lp.unit)
 	y0 := int64(math.Floor(float64(t0)/lp.zoom/u) * u)
 	y1 := min(int64(math.Ceil(float64(t1)/lp.zoom/u)*u), lp.cssH)
 	d0 = int(math.Round(float64(y0) * lp.zoom))
 	var b []byte
+	var addr string
 	browserMu.Lock()
 	defer browserMu.Unlock()
 	if lp.gone() || lp.ctx != brCtx() || tabGone(lp.ctx) {
 		return nil, 0, errLiveGone
 	}
 	err = vncRun(lp.ctx, vncTabTO, af(func(ctx context.Context) error {
-		if loaderID(ctx) != lp.loader {
+		t, err := frameTree(ctx)
+		if err != nil {
+			return err
+		}
+		if t.Frame.LoaderID != lp.loader {
+			log.Printf("%s Live: another page is in the tab\n", lp.name)
 			return errLiveGone
 		}
+		addr = t.Frame.URL + t.Frame.URLFragment
 		m, err := layout(ctx)
 		if err != nil {
 			return err
 		}
-		if int64(m.CSSVisualViewport.ClientWidth) != lp.vw || int64(m.CSSVisualViewport.ClientHeight) != lp.vh ||
-			int64(math.Ceil(m.CSSContentSize.Height)) != lp.ch {
+		if w, h := int64(m.CSSVisualViewport.ClientWidth), int64(m.CSSVisualViewport.ClientHeight); w != lp.vw || h != lp.vh {
+			log.Printf("%s Live: the viewport is %dx%d, it was %dx%d\n", lp.name, w, h, lp.vw, lp.vh)
 			return errLiveGone
 		}
+		if h := int64(math.Ceil(m.CSSContentSize.Height)); h != lp.ch {
+			lp.ch, lp.chAt = h, time.Now()
+		}
+		lp.follow(ctx, int64(m.CSSVisualViewport.PageY))
 		if !lp.cast.Load() {
 			_, err := chromedp.Call(ctx, page.StartScreencast, page.StartScreencastParams{
 				Format: page.StartScreencastFormatJpeg, Quality: new(int64(10)),
@@ -357,18 +394,134 @@ func (lp *livePage) shot(t0, t1 int) (img image.Image, d0 int, err error) {
 	if err != nil {
 		return nil, 0, err
 	}
+	lp.px.Lock()
+	lp.addr = addr
+	lp.px.Unlock()
 	img, err = png.Decode(bytes.NewReader(b))
 	return img, d0, err
+}
+
+// follow scrolls a page that is higher than the browser's viewport to where
+// the live page is. So a header that stays at the top of the window is
+// there, pictures come when they are scrolled to, and WRP sees the changes
+// of the rows that show. pos: where the page is now. Not for a viewport as
+// high as the page was (tall): its rows show all, or nearly. The caller has
+// browserMu.
+func (lp *livePage) follows() bool { return lp.top.Load() >= 0 && lp.blind && !lp.tall }
+
+func (lp *livePage) follow(ctx context.Context, pos int64) {
+	if !lp.follows() || mouseHeld.on {
+		return
+	}
+	to := max(0, min(lp.top.Load(), lp.ch-lp.vh))
+	if to == pos {
+		return
+	}
+	if _, err := scrollToClick(ctx, float64(to)+float64(lp.vh)/2); err != nil {
+		log.Printf("%s Live: not scrolled to %d: %v\n", lp.name, to, err)
+	}
+}
+
+// height: the rows of the kept page
+func (lp *livePage) height() int {
+	lp.px.RLock()
+	defer lp.px.RUnlock()
+	return lp.conv.h
+}
+
+// newH: the height that the picture should have (CSS px): the page's, once
+// it stays the same for liveFit
+func (lp *livePage) newH() int64 {
+	if (lp.ch > lp.cssH || lp.ch != lp.ch0) && time.Since(lp.chAt) >= liveFit {
+		return min(lp.ch, int64(liveFitMax/lp.zoom))
+	}
+	return lp.cssH
+}
+
+// fit makes the kept page as high as the page is now
+func (lp *livePage) fit() {
+	lp.mu.Lock()
+	defer lp.mu.Unlock()
+	browserMu.Lock()
+	defer browserMu.Unlock()
+	h := lp.newH()
+	if h == lp.cssH || lp.gone() || lp.ctx != brCtx() {
+		return
+	}
+	old := lp.conv
+	c := old.resized(int(float64(h) * lp.zoom))
+	log.Printf("%s Live: the page is %d px high now, it was %d: the picture too, %d rows\n", lp.name, h, lp.cssH, c.h)
+	if lp.tall && h > lp.vh && lp.fits < 1 { // its new pictures come only in the viewport
+		lp.fits++
+		if vncRun(lp.ctx, vncActTO, metrics(int64(math.Round(float64(c.w)/lp.zoom)), h, lp.zoom)) == nil {
+			vncRun(lp.ctx, vncActTO, af(func(ctx context.Context) error {
+				m, err := layout(ctx)
+				if err == nil {
+					lp.vw, lp.vh = int64(m.CSSVisualViewport.ClientWidth), int64(m.CSSVisualViewport.ClientHeight)
+				}
+				return err
+			}))
+		}
+	}
+	nb := (c.h + bandRows - 1) / bandRows
+	nt := lp.tw * ((c.h + liveTile - 1) / liveTile)
+	from := min(old.h, c.h) / bandRows // the first band that has new rows
+	lp.px.Lock()
+	lp.conv = c
+	lp.chk, lp.raw = sized(lp.chk, nb), sized(lp.raw, nb)
+	lp.tver, lp.prev, lp.flips, lp.last = sized(lp.tver, nt), sized(lp.prev, nt), sized(lp.flips, nt), sized(lp.last, nt)
+	for k := from; k < nb; k++ {
+		lp.chk[k], lp.raw[k] = 0, c.h > old.h
+	}
+	lp.px.Unlock()
+	lp.cssH, lp.ch0 = h, lp.ch
+	lp.blind = h > lp.vh
+}
+
+// sized: s with n values, new ones are 0
+func sized[T any](s []T, n int) []T {
+	o := make([]T, n)
+	copy(o, s)
+	return o
+}
+
+// liveTold: the document whose new height an Archaic got, and how many times
+var liveTold struct {
+	sync.Mutex
+	loader cdp.LoaderID
+	n      int
+}
+
+// heightNew: Archaic gets a new picture, as the page's height is new
+func (lp *livePage) heightNew() bool {
+	lp.mu.Lock()
+	defer lp.mu.Unlock()
+	if lp.newH() == lp.cssH {
+		return false
+	}
+	liveTold.Lock()
+	defer liveTold.Unlock()
+	if liveTold.loader != lp.loader || lp.act.Load() != 0 {
+		liveTold.loader, liveTold.n = lp.loader, 0
+	}
+	if liveTold.n > 1 || (liveTold.n == 1 && lp.newH() < 2*lp.cssH) {
+		return false
+	}
+	liveTold.n++
+	return true
 }
 
 // look takes a new picture of the bands that have rows y up to y+h, if a
 // sign of a change came since it looked at them, and puts the tiles that
 // changed into the kept page. It returns how many tiles changed.
 func (lp *livePage) look(y, h int) (int, error) {
-	c := lp.conv
-	k0, k1 := y/bandRows, (y+h-1)/bandRows
 	lp.mu.Lock()
 	defer lp.mu.Unlock()
+	c := lp.conv
+	k0, k1 := y/bandRows, min(y+h-1, c.h-1)/bandRows
+	if k1 < k0 {
+		return 0, nil // the page is shorter now
+	}
 	seq := lp.seq.Load()
 	fresh := lp.cast.Load()
 	for k := k0; k <= k1 && fresh; k++ {
@@ -437,6 +590,9 @@ func (lp *livePage) look(y, h int) (int, error) {
 	if n > 0 {
 		lp.ver = nv
 	}
+	for k := k0; k <= k1; k++ {
+		lp.raw[k] = false
+	}
 	lp.px.Unlock()
 	for k := k0; k <= k1; k++ {
 		lp.chk[k] = seq
@@ -459,14 +615,30 @@ func liveHash(p *image.Paletted, xa, xb, ya, yb, t0 int) uint64 {
 // rows: rows y up to y+h of the kept page, as a picture of its own, and
 // the page's version that they are of
 func (lp *livePage) rows(y, h int) (image.Image, uint32) {
-	i := lp.conv.rows(y, h)
-	p, ok := i.(*image.Paletted)
-	if !ok {
-		return nil, 0
+	for {
+		lp.px.RLock()
+		c, raw := lp.conv, false
+		for k := max(0, y/bandRows); k < len(lp.raw) && k*bandRows < y+h; k++ {
+			raw = raw || lp.raw[k]
+		}
+		lp.px.RUnlock()
+		if raw {
+			if _, err := lp.look(max(0, y), max(h, liveRawRows)); err != nil {
+				log.Printf("%s Live: rows %d to %d: %v\n", lp.name, y, y+h, err)
+			}
+		}
+		p, ok := c.rows(y, h).(*image.Paletted)
+		if !ok {
+			return nil, 0
+		}
+		lp.px.RLock()
+		if lp.conv == c {
+			o, ver := liveCopy(p, p.Rect), lp.ver
+			lp.px.RUnlock()
+			return o, ver
+		}
+		lp.px.RUnlock() // fit was here
 	}
-	lp.px.RLock()
-	defer lp.px.RUnlock()
-	return liveCopy(p, p.Rect), lp.ver
 }
 
 // liveCopy: the part r of p, as a picture of its own that starts at 0,0
@@ -538,18 +710,19 @@ func liveHead(what byte, ver uint32, n int) []byte {
 }
 
 // liveBody: the rectangles rs of the page p as an answer of version ver,
-// with depth bits a pixel (1 or 8)
+// with depth bits a pixel (1 or 8), or 0: with no pixels
 func liveBody(p *image.Paletted, rs []image.Rectangle, ver uint32, depth int) []byte {
 	o := liveHead('u', ver, len(rs))
 	for _, r := range rs {
-		s := liveCopy(p, r)
 		var d []byte
-		typ := byte('8')
-		if depth == 1 {
-			bits, bpl := abmBits(s)
+		typ := byte('0')
+		switch depth {
+		case 1:
+			bits, bpl := abmBits(liveCopy(p, r))
 			d, typ = abmPack(bits, bpl), '1'
-		} else {
-			d = ab8Pack(s.Pix, s.Stride)
+		case 8:
+			s := liveCopy(p, r)
+			d, typ = ab8Pack(s.Pix, s.Stride), '8'
 		}
 		o = append(o, byte(r.Min.X>>8), byte(r.Min.X),
 			byte(r.Min.Y>>24), byte(r.Min.Y>>16), byte(r.Min.Y>>8), byte(r.Min.Y),
@@ -563,8 +736,11 @@ func liveBody(p *image.Paletted, rs []image.Rectangle, ver uint32, depth int) []
 // answer: what the client is to know about rows y up to y+h, which it
 // has at version since, with depth bits a pixel (0: as the page's colors
 // say). nil: nothing changed. The request names the picture types the
-// client takes, for the size of the rows as a slice.
-func (lp *livePage) answer(r *http.Request, y, h int, since uint32, depth, jq int) (body []byte, what byte, n int) {
+// client takes, for the size of the rows as a slice. js: the live page
+// asks (livejs.go), it gets the rectangles with no pixels.
+func (lp *livePage) answer(r *http.Request, y, h int, since uint32, depth, jq int, js bool) (body []byte, what byte, n int) {
+	lp.px.RLock()
+	defer lp.px.RUnlock()
 	c := lp.conv
 	bw := len(c.out.Palette) <= 2
 	switch {
@@ -575,14 +751,15 @@ func (lp *livePage) answer(r *http.Request, y, h int, since uint32, depth, jq in
 	case depth != 8 && !(depth == 1 && bw): // colors can't be a bit a pixel
 		return liveHead('x', 0, 0), 'x', 0
 	}
-	lp.px.RLock()
-	defer lp.px.RUnlock()
 	if since == 0 || since > lp.ver {
 		return liveHead('s', lp.ver, 0), 's', 0
 	}
 	rs := liveRects(lp.tver, lp.tw, c.w, y, h, since, depth)
 	if len(rs) == 0 {
 		return nil, 'n', 0
+	}
+	if js {
+		return liveBody(c.out, rs, lp.ver, 0), 'u', len(rs)
 	}
 	area := 0
 	for _, q := range rs {
@@ -707,6 +884,15 @@ func liveServer(w http.ResponseWriter, r *http.Request) {
 	s64, _ := strconv.ParseUint(q.Get("since"), 10, 32)
 	since := uint32(s64)
 	depth, _ := strconv.Atoi(q.Get("d"))
+	js := q.Get("js")
+	var lp *livePage
+	liveWrite := func(w http.ResponseWriter, body []byte) {
+		if js != "" {
+			liveScriptWrite(w, js, body, lp)
+			return
+		}
+		liveWrite(w, body)
+	}
 	say := func(what byte, ver uint32, more string) {
 		log.Printf("%s Live %s y=%d h=%d since=%d: %s, version %d, after %vms%s\n", r.RemoteAddr, r.URL.Path, y, h, since,
 			map[byte]string{'u': "changes", 'n': "nothing", 's': "get the slices again", 'p': "page new", 'x': "no live updates"}[what],
@@ -718,8 +904,11 @@ func liveServer(w http.ResponseWriter, r *http.Request) {
 		say('p', 0, " (no such picture)")
 		return
 	}
-	lp := f.live
-	if lp == nil || lp.off.Load() || y < 0 || h <= 0 || y+h > lp.conv.h {
+	lp = f.live
+	if lp != nil && js != "" && y >= 0 {
+		h = min(h, lp.height()-y) // the page may be shorter now
+	}
+	if lp == nil || lp.off.Load() || y < 0 || h <= 0 || y+h > lp.height() {
 		liveWrite(w, liveHead('x', 0, 0))
 		say('x', 0, "")
 		return
@@ -744,6 +933,12 @@ func liveServer(w http.ResponseWriter, r *http.Request) {
 		log.Printf("%s Live %s y=%d h=%d since=%d: the client left after %vms, %d looks (%d for a sign)\n", r.RemoteAddr, r.URL.Path, y, h, since,
 			time.Since(st).Milliseconds(), looks, signs)
 	}
+	hh, _ := strconv.Atoi(q.Get("hh")) // the height that the live page knows,
+	if t, err := strconv.Atoi(q.Get("t")); err == nil && js != "" {
+		if top := int64(float64(t) / lp.zoom); lp.top.Swap(top) != top { //  and where it is
+			lp.seq.Add(1)
+		}
+	}
 	for {
 		n, err := lp.look(y, h)
 		looks++
@@ -752,7 +947,7 @@ func liveServer(w http.ResponseWriter, r *http.Request) {
 		case ctx.Err() != nil:
 			left()
 			return
-		case err == errLiveGone || lp.gone():
+		case err == errLiveGone || lp.gone() || (err == nil && js == "" && lp.heightNew()):
 			liveWrite(w, liveHead('p', 0, 0))
 			say('p', 0, "")
 			return
@@ -762,7 +957,15 @@ func liveServer(w http.ResponseWriter, r *http.Request) {
 			say('x', 0, "")
 			return
 		}
-		body, what, nr := lp.answer(r, y, h, since, depth, f.jq)
+		if js != "" {
+			lp.fit()
+		}
+		body, what, nr := lp.answer(r, y, h, since, depth, f.jq, js != "")
+		if body == nil && js != "" && hh > 0 && hh != lp.height() {
+			lp.px.RLock()
+			body, what = liveHead('u', lp.ver, 0), 'u'
+			lp.px.RUnlock()
+		}
 		if what == 'x' {
 			liveWrite(w, body)
 			say('x', 0, "")
@@ -798,6 +1001,11 @@ func liveServer(w http.ResponseWriter, r *http.Request) {
 		if lp.blind {
 			fb = liveBlind
 		}
+		lp.mu.Lock()
+		if time.Since(lp.chAt) < liveFit && lp.ch != lp.cssH { // a new height: does it stay?
+			fb = min(fb, liveFit+100*time.Millisecond)
+		}
+		lp.mu.Unlock()
 		t := time.NewTimer(min(fb, time.Until(end)))
 		select {
 		case <-ctx.Done():

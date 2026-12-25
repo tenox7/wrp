@@ -197,9 +197,15 @@ func mouseDo(ctx context.Context, lp *livePage, e mouseEv) error {
 		}
 		h.top = 0
 		if lp.blind { // rows below the viewport: scrolled to, as for a click
-			var err error
-			if h.top, err = scrollToClick(ctx, y); err != nil {
+			m, err := layout(ctx)
+			if err != nil {
 				return err
+			}
+			h.top = m.CSSVisualViewport.PageY
+			if !lp.follows() || y < h.top || y >= h.top+float64(lp.vh) { // the live page: the rows show
+				if h.top, err = scrollToClick(ctx, y); err != nil {
+					return err
+				}
 			}
 		}
 		h.ctx, h.x, h.y = lp.ctx, x, math.Min(math.Max(y-h.top, 0), float64(lp.vh)-1)
@@ -251,12 +257,20 @@ func mouseIdleUp(seq int) {
 func mouseServer(w http.ResponseWriter, r *http.Request) {
 	st := time.Now()
 	m := r.URL.Query().Get("m")
+	js := r.URL.Query().Has("js") // the live page (livejs.go)
+	var dl *dlFile
 	answer := func(f focusInfo, newPage bool, note string) {
-		w.Header().Set("Content-Type", "text/plain")
+		if !js {
+			w.Header().Set("Content-Type", "text/plain")
+		}
 		w.Header().Set("Cache-Control", "max-age=0")
 		w.Header().Set("Expires", "-1")
 		w.Header().Set("Pragma", "no-cache")
-		fmt.Fprint(w, keysAnswer(f, newPage))
+		if js {
+			eventGIF(w, f, newPage, dl)
+		} else {
+			fmt.Fprint(w, keysAnswer(f, newPage))
+		}
 		log.Printf("%s Mouse %s %s: %s, after %vms\n", r.RemoteAddr, r.URL.Path, m, note, time.Since(st).Milliseconds())
 	}
 	evs, err := parseMouse(m)
@@ -275,19 +289,44 @@ func mouseServer(w http.ResponseWriter, r *http.Request) {
 	}
 	var foc focusInfo
 	newPage := false
-	err = vncRun(lp.ctx, vncActTO, af(func(ctx context.Context) error {
-		if loaderID(ctx) != lp.loader {
-			newPage = true
-			return nil
-		}
+	up := slices.ContainsFunc(evs, func(e mouseEv) bool { return e.what == 'u' })
+	do := af(func(ctx context.Context) error {
 		for _, e := range evs {
 			if err := mouseDo(ctx, lp, e); err != nil {
 				return err
 			}
 		}
-		foc = focusNow(ctx)
 		return nil
+	})
+	to := vncActTO
+	click := js && up // the live page has no other click: a new page or a file may come
+	if click {
+		resetDownloadState()
+		to += *delay
+	}
+	err = vncRun(lp.ctx, to, af(func(ctx context.Context) error {
+		if loaderID(ctx) != lp.loader {
+			newPage = true
+			return nil
+		}
+		if !click {
+			err := runIn(ctx, do)
+			foc = focusNow(ctx)
+			return err
+		}
+		err := runIn(ctx, waitNav(do))
+		newPage = loaderID(ctx) != lp.loader
+		foc = focusNow(ctx)
+		return err
 	}))
+	if click {
+		dlTrack.Lock()
+		file := dlTrack.ev != nil
+		dlTrack.Unlock()
+		if file {
+			dl = waitForDownload()
+		}
+	}
 	note := "done"
 	if err != nil {
 		mouseHeld.on = false // the tab did not answer: no button is down that WRP can let go
@@ -295,7 +334,7 @@ func mouseServer(w http.ResponseWriter, r *http.Request) {
 		note = err.Error()
 	}
 	// a click (a button that goes up) opened a tab, or closed this one (tabs.go)
-	if slices.ContainsFunc(evs, func(e mouseEv) bool { return e.what == 'u' }) && tabSync() {
+	if up && tabSync() {
 		newPage = true
 	}
 	if newPage {

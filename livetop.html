@@ -1,0 +1,51 @@
+<HTML>
+<HEAD>
+<TITLE>WRP {{.Version}} live</TITLE>
+<SCRIPT LANGUAGE="JavaScript">
+var K="", Y=0, R=0; // for pg: the last page's address and scroll position, new pictures that WRP asked for
+var S="";	// tb's settings
+// When the window gets another size, Netscape 4 unloads the frames and shows them again from its cache:
+// they look the same, but pg's timers are gone. So WRP makes a new picture then (chk). If the frames were
+// not in the cache, Netscape loads them and runs no scripts in them, and they are loaded once more. The
+// variables are gone then, but not the window's name: the page, the settings and the scroll position
+// are there, also when the user loads WRP's page again. It can have only letters, digits and _
+var E="@*_+-./%|";
+function save() {
+	var i, k, s="|"+escape(K)+"|"+S+"|"+Y, r="WRP";
+	if (K=="" || S=="") return;
+	for (i=0; i<s.length; i++) { k=E.indexOf(s.charAt(i)); r+=(k<0)?s.charAt(i):"_"+k; }
+	self.name=r;
+}
+function start() {
+	var i, c, s=self.name+"", r="", a;
+	if (D=="") D=dim();	// onLoad comes after a new size too
+	for (i=0; i<s.length; i++) { c=s.charAt(i); r+=(c=="_")?E.charAt(s.charAt(++i)*1):c; }
+	a=r.split("|");
+	if (a.length<6 || a[0]!="WRP" || pg.P) return;
+	K=unescape(a[1]); Y=a[5]*1;
+	tb.restore(a);
+}
+var D="", rt=0;	// the window's size
+function dim() {
+	if (document.layers) return window.innerWidth+"x"+window.innerHeight;
+	return tb.document.body.clientWidth+"x"+pg.document.body.clientHeight;
+}
+function rs(e) { clearTimeout(rt); rt=setTimeout("chk()",1000); return true; }
+window.onresize=rs;
+function chk() {
+	window.onresize=rs;	// Netscape 4 forgets it at each new size
+	if (!tb.go) { location.reload(); return; }
+	if (dim()==D) return;
+	D=dim();
+	if (pg.P) tb.go("St");
+}
+</SCRIPT>
+</HEAD>
+<FRAMESET ROWS="42,*" onLoad="start()" BORDER="0" FRAMEBORDER="NO" FRAMESPACING="0">
+<FRAMESET COLS="*,1" BORDER="0" FRAMEBORDER="NO" FRAMESPACING="0">
+<FRAME NAME="tb" SRC="/live?f=tb" SCROLLING="NO" MARGINWIDTH="4" MARGINHEIGHT="4" NORESIZE>
+<FRAME NAME="po" SRC="/live?f=po" SCROLLING="NO" MARGINWIDTH="0" MARGINHEIGHT="0" NORESIZE>
+</FRAMESET>
+<FRAME NAME="pg" SRC="/live?f=pg" SCROLLING="AUTO" MARGINWIDTH="0" MARGINHEIGHT="0">
+</FRAMESET>
+</HTML>

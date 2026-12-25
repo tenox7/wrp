@@ -173,9 +173,11 @@ type uiData struct {
 	PageHeight string
 	TeXT       string
 	Slices     bool
-	Focus      string // what has the keyboard on the page: text, password, none (keys.go)
-	Archaic    bool   // the client is Archaic: no ad for it
-	Live       bool   // WRP tells what changes on this page (live.go): the form says so, with lv
+	Focus      string    // what has the keyboard on the page: text, password, none (keys.go)
+	Archaic    bool      // the client is Archaic: no ad for it
+	Live       bool      // WRP tells what changes on this page (live.go): the form says so, with lv
+	Zooms      []float64 // the menus of the live page (livejs.go)
+	ColorVals  []string
 }
 
 // Parameters for HTML print function
@@ -209,6 +211,7 @@ type wrpReq struct {
 	maxSize int64
 	proxy   bool
 	slices  bool // sl=1: the whole page in one picture, sent in slices (imgServerMap)
+	js      bool // js=1: from the live page (livejs.go)
 	w       http.ResponseWriter
 	r       *http.Request
 }
@@ -269,6 +272,7 @@ func (rq *wrpReq) parseForm() {
 	rq.keys = rq.r.FormValue("k")
 	rq.buttons = rq.r.FormValue("Fn")
 	rq.slices = rq.r.FormValue("sl") == "1"
+	rq.js = rq.slices && rq.r.FormValue("js") == "1" && !vncOn()
 	rq.maxSize, _ = strconv.ParseInt(rq.r.FormValue("s"), 10, 64)
 	if rq.maxSize == 0 {
 		rq.maxSize = *defImgSize
@@ -316,6 +320,10 @@ func (rq *wrpReq) printUI(p uiParams) {
 	}
 	if data.Focus == "" {
 		data.Focus = "none"
+	}
+	if rq.js {
+		livePrintPage(rq.w, data)
+		return
 	}
 	err := htmlTmpl.Execute(rq.w, data)
 	if err != nil {
@@ -382,6 +390,10 @@ func pageServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("%s Page Request for %s [%+v]\n", r.RemoteAddr, r.URL.Path, r.URL.RawQuery)
+	if livePick(r) {
+		liveFrames(w, r)
+		return
+	}
 	rq := wrpReq{
 		r: r,
 		w: w,
@@ -523,6 +535,7 @@ func main() {
 	wrpCach.maps = make(map[string]cachedMap)
 
 	http.HandleFunc("/", pageServer)
+	http.HandleFunc("/live", liveFrames)
 	http.HandleFunc("/map/", mapServer)
 	http.HandleFunc("/keys", keysServer)
 	http.HandleFunc("/img/", imgServerMap)

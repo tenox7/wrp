@@ -1,0 +1,297 @@
+<HTML>
+<HEAD>
+<TITLE>WRP {{html .URL}}</TITLE>
+<SCRIPT LANGUAGE="JavaScript">
+// the picture, its map (for a click with no live updates), its size, a tile's, how many tiles
+var P="{{.ImgURL}}", M="{{.MapURL}}", W={{.ImgWidth}}, H={{.ImgHeight}}, TW={{.TileW}}, TH={{.TileH}}, NX={{.NX}}, NY={{.NY}};
+var ns=(document.layers)?1:0, ie=(document.all)?1:0;
+var V={{.Ver}};		// the version of the page that WRP told
+var UR=unescape("{{esc .URL}}");	// its address
+var H2=H, ht=0;	// the page's height now, and since when
+var L=new Array();	// for each tile: the version it is at, 0: not loaded
+var A=0, B=-1;		// the rows of tiles that show
+var on=1, dead=0;	// live updates; dead: WRP has none for this page
+var gone=0;		// another page comes
+var foc={{if eq .Focus "none"}}0{{else}}1{{end}};	// a text box has the keyboard
+var t0=now(), T=-1, VH=0, still=0;
+var nq=0, tq=0, qa=0, qb=-1;	// the question that is out: number, time, rows
+var i;
+var C=new Array(), nc=0;	// the tiles that are on their way, and how many (Netscape 4 never says "complete" again)
+for (i=0; i<NX*NY; i++) L[i]=C[i]=0;
+
+function now() { return (new Date()).getTime(); }
+function say(s) { window.status="Live: "+s; }
+
+// what shows of the page
+function view() {
+	if (ie) { T=document.body.scrollTop; VH=document.body.clientHeight; }
+	else { T=window.pageYOffset; VH=window.innerHeight; }
+}
+function rowof(y) { return Math.max(0,Math.min(NY-1,Math.floor(y/TH))); }
+
+function src(i) {
+	var x=(i%NX)*TW, y=Math.floor(i/NX)*TH;
+	L[i]=V;
+	if (!C[i]) { C[i]=1; nc++; }
+	return P+"?x="+x+"&y="+y+"&w="+Math.min(TW,W-x)+"&h="+Math.min(TH,H-y)+"&v="+V;
+}
+function got(i) { if (C[i]) { C[i]=0; nc--; } }
+function load(i) { document.images[i].src=src(i); }
+
+// the tiles that show and are not loaded
+function show() {
+	var i, a=rowof(T)*NX, b=(rowof(T+VH-1)+1)*NX;
+	for (i=a; i<b; i++) if (!L[i]) load(i);
+}
+
+// four times a second: did the user scroll? When it is still, ask for the rows that show
+function tick() {
+	var t=T, h=VH, a, b;
+	if (gone) return;
+	view();
+	if (t!=T || h!=VH) { still=0; show(); }
+	else if (!still) {
+		still=1;
+		show();
+		a=rowof(T); b=rowof(T+VH-1);
+		if (a!=A || b!=B) { A=a; B=b; ask(); }
+	}
+	if (resized() || regrid()) return;
+	if (on && nq && now()-tq>70000) ask();
+	setTimeout("tick()",250);
+}
+
+function ask() {
+	var i, v=V, y=A*TH;
+	if (!on || dead || gone || hz || B<A) return;
+	for (i=A*NX; i<(B+1)*NX; i++) if (L[i] && L[i]<v) v=L[i];
+	nq++; tq=now(); qa=A; qb=B;
+	parent.po.location.replace(P+"?js="+nq+"&y="+y+"&h="+(Math.min((B+1)*TH,H)-y)+"&since="+v+"&t="+T+"&hh="+H2);
+}
+
+// WRP's answer to question n: w what, v the version, l the rectangles that changed, h the page's
+// height, u its address (a page can change it without a new page)
+var tries=0;
+function U(n,w,v,l,h,u) {
+	var i, j, k, a, y1, x1, c=new Array();
+	if (n!=nq || gone) return;
+	if (w=="p") { fresh(); return; }
+	if (w=="x") { dead=1; say("this page has none"); return; }
+	V=v;
+	if (h && h!=H2) { H2=h; ht=now(); }
+	u=unescape(u);
+	if (u!="" && u!=UR) { UR=parent.K=u; if (!parent.tb.uf) parent.tb.document.f.url.value=u; }
+	if (w=="u") {
+		a=l.split(",");
+		for (k=0; k+3<a.length; k+=4) {
+			x1=a[k]*1+a[k+2]*1-1; y1=a[k+1]*1+a[k+3]*1-1;
+			for (j=Math.floor(a[k+1]/TH); j<=Math.floor(y1/TH); j++)
+				for (i=Math.floor(a[k]/TW); i<=Math.floor(x1/TW); i++) c[j*NX+i]=1;
+		}
+	}
+	for (i=qa*NX; i<(qb+1)*NX; i++) {
+		if (L[i] && (w=="s" || c[i]==1)) load(i);
+		else if (L[i]) L[i]=v;
+	}
+	tries=0;
+	setTimeout("again()",10);
+}
+// the next question, when the tiles are in
+function again() {
+	if (nc>0 && tries++<100) { setTimeout("again()",40); return; }
+	ask();
+}
+
+// WRP has another page, or a new height of this one: get its picture.
+// Not for ever: a page that never stops, or 2 clients of one WRP
+function fresh() {
+	if (gone) return;
+	if (parent.R>=6) { dead=1; say("off, the page changes all the time"); return; }
+	gone=1;
+	parent.R++;
+	setTimeout("parent.tb.go('St')",Math.max(10,1500-(now()-t0)));
+}
+// The window has another size. Netscape 4 waits with the frames' new sizes, and with onResize, until all
+// is loaded. So the question ends. Then WRP makes a new picture (chk in livetop.html)
+var hz=0;
+function resized() {
+	if (parent.D=="" || parent.dim()==parent.D) { if (hz) { hz=0; ask(); } return 0; }
+	if (!hz) { hz=now(); nq=0; parent.po.location.replace("/live?f=po"); }
+	if (now()-hz<5000) return 0;
+	parent.D=parent.dim();	// no onResize came
+	parent.tb.go("St");
+	return 1;
+}
+// The page has another height, and the user is near its end: the table again, when the height is still
+function regrid() {
+	if (H2==H || hz || !still || now()-ht<1000 || down || busy || qn || T+VH<=Math.min(H,H2)-VH) return 0;
+	gone=1;
+	location.replace(P+"?pg="+(foc?"text":"none"));
+	return 1;
+}
+function setlive(v) { on=v?1:0; say(on?"on":"off"); if (on) ask(); }
+
+// The user's hand: events wait in Q, one request at a time
+var Q=new Array(), qn=0, busy=0, mv="", ev, ne=0, down=0, cx=0, cy=0;
+function put(k,s) {
+	parent.R=0;
+	if (qn && Q[qn-1].charAt(0)==k && Q[qn-1].length<300) Q[qn-1]+=s;
+	else Q[qn++]=k+s;
+	send();
+}
+function send() {
+	var s, i;
+	if (busy || gone) return;
+	if (!qn && mv!="") { Q[qn++]="m"+mv; mv=""; }
+	if (!qn) return;
+	s=Q[0];
+	for (i=1; i<qn; i++) Q[i-1]=Q[i];
+	qn--;
+	busy=1; ne++;
+	ev=new Image();
+	ev.onload=sent; ev.onerror=sent;
+	if (s.charAt(0)=="m") ev.src=P+"?js=1&m="+s.substring(1,s.length)+"&n="+ne;
+	else ev.src="/keys?js=1&k="+s.substring(1,s.length)+"&n="+ne+"&p="+P;
+}
+function sent() {
+	var w=ev.width, h=ev.height;
+	busy=0;
+	foc=(w==2)?1:0;
+	say(foc?"on, keys go to the page":"on");
+	if (h==2) { fresh(); return; }
+	if (h==3) { location.href="/live?f=dl"; }
+	send();
+}
+
+function at(e) {
+	if (ie) { cx=event.clientX+document.body.scrollLeft; cy=event.clientY+document.body.scrollTop; }
+	else { cx=e.pageX; cy=e.pageY; }
+	return cx+","+cy;
+}
+function md(e) {
+	var p=at(e);
+	if ((ie?event.button:e.which)>1 || cx>=W || cy>=H) return true;
+	if (!on || dead) return true;
+	down=1; mv="";
+	put("m","d"+p);
+	return false;
+}
+function mm(e) {
+	if (!down) return true;
+	mv="m"+at(e);
+	send();
+	return false;
+}
+function mu(e) {
+	var p=at(e);
+	if (!on || dead) {	// as wrp.html does
+		if ((ie?event.button:e.which)>1 || cx>=W || cy>=H) return true;
+		gone=1;
+		location.href=M+"?"+p;
+		return false;
+	}
+	if (!down) return true;
+	down=0; mv="";
+	put("m","u"+p);
+	if (parent.tb.X) { parent.tb.uf=0; parent.tb.keybox(); }
+	return false;
+}
+function hex(n) { return "%"+("0123456789ABCDEF").charAt(n>>4)+("0123456789ABCDEF").charAt(n&15); }
+// character c in UTF-8, for an address
+function enc(c) {
+	if (c<128) return hex(c);
+	if (c<2048) return hex(192|(c>>6))+hex(128|(c&63));
+	return hex(224|(c>>12))+hex(128|((c>>6)&63))+hex(128|(c&63));
+}
+function kp(e) {
+	var c=ie?event.keyCode:(e.which?e.which:0);
+	if (!on || dead || !c) return true;
+	if (ns && (e.modifiers&Event.ALT_MASK)) return true;
+	if (c<32 && c!=8 && c!=9 && c!=13 && c!=27) return true;
+	if (c==8 && !ns) return false;	// kd had it
+	if (!foc && c==32) return true;	// it scrolls the window
+	put("k",enc(c));
+	return false;
+}
+// IE: the keys that make no keypress. The arrows are WRP's codes for them (chromedp's kb)
+function kd(e) {
+	var c=ie?event.keyCode:e.which, s="";
+	if (!on || dead || !foc) return true;
+	if (c==8 || c==9) s=enc(c);
+	if (c==37) s=enc(770);
+	if (c==38) s=enc(772);
+	if (c==39) s=enc(771);
+	if (c==40) s=enc(769);
+	if (c==46) s=enc(127);
+	if (s=="") return true;
+	put("k",s);
+	return false;
+}
+function no() { return false; }
+// Netscape on X11: the toolbar's box for the keys got character c (press), or the key with keysym c came up
+function xkey(press,c) {
+	var s="", k=c-268762880;	// Motif's keysyms: 0x1004ff00 and up
+	if (!on || dead) return;
+	if (press) {
+		if (!foc && c==32) window.scrollBy(0,VH-40);
+		else put("k",enc(c));
+		return;
+	}
+	if (c==65293 || c==65421) s=enc(13);
+	if (c==65289) s=enc(9);
+	if (c==65307 || k==105) s=enc(27);
+	if (k==8) s=enc(8);
+	if (k==255) s=enc(127);
+	if (k>=81 && k<=84 && foc) s=enc(k==81?770:(k==82?772:(k==83?771:769)));
+	if (s!="") { put("k",s); return; }
+	if (k==82) window.scrollBy(0,-40);
+	if (k==84) window.scrollBy(0,40);
+	if (k==65) window.scrollBy(0,40-VH);
+	if (k==66) window.scrollBy(0,VH-40);
+	if (k==88 && !foc) window.scrollTo(0,0);
+	if (k==87 && !foc) window.scrollTo(0,H);
+}
+
+function init() {
+	if (parent.tb.document.f && !parent.tb.uf) parent.tb.document.f.url.value=UR;
+	if (ns) document.captureEvents(Event.MOUSEDOWN|Event.MOUSEMOVE|Event.MOUSEUP|Event.KEYPRESS);
+	document.onmousedown=md; document.onmousemove=mm; document.onmouseup=mu; document.onkeypress=kp;
+	if (!ns) { document.onkeydown=kd; document.ondragstart=no; document.onselectstart=no; }
+	if (parent.K==UR && parent.Y) window.scrollTo(0,parent.Y);
+	parent.K=UR;
+	parent.save();
+	if (parent.tb.document.f && !parent.tb.document.f.lv.checked) on=0;
+	if (parent.tb.X) parent.tb.keybox();
+	else window.focus();
+	say(on?(foc?"on, keys go to the page":"on"):"off");
+	setTimeout("tick()",100);	// Netscape 4 knows the new pageYOffset only later
+}
+// onUnload. It comes again after a new size (livetop.html), and then the page is at its top
+var left=0;
+function bye() {
+	var t=T;
+	gone=1;
+	if (left || T<0) return;
+	left=1;
+	view();
+	parent.Y=T?T:t;
+	parent.save();
+}
+</SCRIPT>
+</HEAD>
+<BODY BGCOLOR="#FFFFFF" MARGINWIDTH="0" MARGINHEIGHT="0" LEFTMARGIN="0" TOPMARGIN="0" onLoad="init()" onUnload="bye()"><SCRIPT LANGUAGE="JavaScript">
+var j, a=(parent.K==UR)?rowof(parent.Y):0, b=a+Math.ceil((ns?window.innerHeight:document.body.clientHeight)/TH), s="<TABLE BORDER=0 CELLSPACING=0 CELLPADDING=0>";
+for (j=0; j<NY; j++) {
+	s+="<TR>";
+	for (i=0; i<NX; i++)
+		s+="<TD><IMG SRC=\""+(j>=a && j<=b?src(j*NX+i):"/live?f=b")+"\" WIDTH="+Math.min(TW,W-i*TW)+" HEIGHT="+Math.min(TH,H-j*TH)+" BORDER=0 onLoad=\"got("+(j*NX+i)+")\" onError=\"got("+(j*NX+i)+")\"></TD>";
+	s+="</TR>";
+}
+document.write(s+"</TABLE>");
+</SCRIPT>
+<SCRIPT LANGUAGE="JavaScript">
+// to the place where the user was, before the pictures come
+if (parent.K==UR && parent.Y) window.scrollTo(0,parent.Y);
+</SCRIPT>
+</BODY>
+</HTML>

@@ -333,3 +333,22 @@ func (c *pageConv) close() {
 		c.cond.Broadcast() // a worker that waits for a slice ends
 	}
 }
+
+// resized: the page of c with h rows, all of them done: c's rows, and
+// below them empty ones (color 0). c is as it was.
+func (c *pageConv) resized(h int) *pageConv {
+	c.need(0, len(c.done)-1)
+	n := newPageConv(image.NewUniform(color.Black), c.n, c.dither)
+	n.src, n.w, n.h, n.name, n.left, n.closed = nil, c.w, h, c.name, 0, true
+	nb := (h + bandRows - 1) / bandRows
+	n.state, n.done = make([]uint8, nb), make([]chan struct{}, nb)
+	for k := range n.done {
+		n.state[k], n.done[k] = bandDone, make(chan struct{})
+		close(n.done[k])
+	}
+	n.once.Do(func() {
+		n.out = image.NewPaletted(image.Rect(0, 0, c.w, h), c.out.Palette)
+		copy(n.out.Pix, c.out.Pix[:min(len(c.out.Pix), len(n.out.Pix))])
+	})
+	return n
+}

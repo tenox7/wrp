@@ -1,0 +1,80 @@
+<HTML>
+<HEAD>
+<TITLE>WRP {{.Version}}</TITLE>
+<SCRIPT LANGUAGE="JavaScript">
+// the size of the page's window, without its scroll bar
+function size() {
+	var p=parent.pg, f=document.f;
+	if (document.layers) {
+		// innerWidth is without a scroll bar that shows: a short page has none, the next one may
+		f.w.value=p.innerWidth-(p.document.height>p.innerHeight?0:16); f.h.value=p.innerHeight;
+	} else {
+		f.w.value=p.document.body.clientWidth; f.h.value=p.document.body.clientHeight;
+	}
+}
+// b: one of WRP's buttons (Bk, St, Re), or "" for the address
+function go(b) {
+	size(); keep();
+	document.f.Fn.value=b;
+	parent.pg.gone=1;
+	document.f.submit();
+}
+// The box for the keys: only Netscape on X11 needs it (livejs.go)
+var X=(document.layers && navigator.appVersion.indexOf("X11")>=0)?1:0;
+var uf=0, kf=0;	// the address box, the box for the keys has the focus
+function keybox() { if (X && !uf) document.g.k.focus(); }
+function key(e) {
+	if (!kf || (e.modifiers&(Event.ALT_MASK|Event.CONTROL_MASK))) return true;
+	if (e.type=="keypress" && e.which<32) return true;
+	if (parent.pg.xkey) parent.pg.xkey(e.type=="keypress"?1:0,e.which);
+	return false;
+}
+if (X) {
+	document.captureEvents(Event.KEYPRESS|Event.KEYUP);
+	document.onkeypress=key; document.onkeyup=key;
+}
+function sub() { uf=0; size(); keep(); document.f.Fn.value=""; parent.pg.gone=1; parent.R=0; return true; }
+function btn(b) { uf=0; parent.R=0; go(b); }
+function live() { keep(); parent.save(); if (parent.pg.setlive) parent.pg.setlive(document.f.lv.checked); }
+// the settings, and the page again with them (livetop.html)
+function keep() { var f=document.f; parent.S=f.z.selectedIndex+"|"+f.c.selectedIndex+"|"+(f.lv.checked?1:0); }
+function restore(a) {
+	var f=document.f;
+	f.url.value=parent.K; f.z.selectedIndex=a[2]*1; f.c.selectedIndex=a[3]*1; f.lv.checked=(a[4]=="1");
+	go("St");
+}
+function init() {
+	var d=window.screen?(document.layers?screen.pixelDepth:screen.colorDepth):8, c=document.f.c, i;
+	if (d>8) for (i=0; i<c.options.length; i++) if (c.options[i].value=="256n") c.selectedIndex=i;
+}
+</SCRIPT>
+</HEAD>
+<BODY BGCOLOR="{{.BgColor}}" onLoad="init()">
+<TABLE BORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><FORM NAME="f" ACTION="/" METHOD="POST" TARGET="pg" onSubmit="return sub()">
+<TD NOWRAP><INPUT TYPE="TEXT" NAME="url" VALUE="{{html .URL}}" SIZE="40" onFocus="uf=1" onBlur="uf=0">
+<INPUT TYPE="SUBMIT" VALUE="Go">
+<INPUT TYPE="BUTTON" VALUE="Back" onClick="btn('Bk')">
+<INPUT TYPE="BUTTON" VALUE="Reload" onClick="btn('Re')">
+<SELECT NAME="z" onChange="btn('St')">
+{{$z := .Zoom}}{{range $v := .Zooms}}<OPTION VALUE="{{$v}}"{{if eq $v $z}} SELECTED{{end}}>{{$v}} x
+{{end}}</SELECT>
+<SELECT NAME="c" onChange="btn('St')">
+{{$c := .Colors}}{{range $v := .ColorVals}}<OPTION VALUE="{{$v}}"{{if eq $v $c}} SELECTED{{end}}>{{$v}}
+{{end}}</SELECT>
+<INPUT TYPE="CHECKBOX" NAME="lv" VALUE="2" CHECKED onClick="live()">Live
+<A HREF="/?live=0" TARGET="_top">Old&nbsp;page</A>
+<INPUT TYPE="HIDDEN" NAME="Fn" VALUE="">
+<INPUT TYPE="HIDDEN" NAME="w" VALUE="">
+<INPUT TYPE="HIDDEN" NAME="h" VALUE="">
+<INPUT TYPE="HIDDEN" NAME="sl" VALUE="1">
+<INPUT TYPE="HIDDEN" NAME="js" VALUE="1">
+<INPUT TYPE="HIDDEN" NAME="t" VALUE="gif">
+<INPUT TYPE="HIDDEN" NAME="m" VALUE="ismap">
+</TD></FORM>
+<FORM NAME="g" onSubmit="return false"><TD NOWRAP>
+<SCRIPT LANGUAGE="JavaScript">
+if (X) document.write('&nbsp; Keys <INPUT TYPE="TEXT" NAME="k" SIZE="2" onFocus="kf=1" onBlur="kf=0"><INPUT TYPE="TEXT" NAME="k2" SIZE="1" onFocus="document.g.k.focus()">');
+</SCRIPT>
+</TD></FORM></TR></TABLE>
+</BODY>
+</HTML>

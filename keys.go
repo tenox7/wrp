@@ -166,7 +166,9 @@ func keysServer(w http.ResponseWriter, r *http.Request) {
 		log.Printf("%s Keys: %v\n", r.RemoteAddr, err)
 		f = focusInfo{Kind: "none"}
 	}
-	w.Header().Set("Content-Type", "text/plain")
+	if r.FormValue("js") == "" {
+		w.Header().Set("Content-Type", "text/plain")
+	}
 	w.Header().Set("Cache-Control", "max-age=0")
 	w.Header().Set("Expires", "-1")
 	w.Header().Set("Pragma", "no-cache")
@@ -176,6 +178,10 @@ func keysServer(w http.ResponseWriter, r *http.Request) {
 	}
 	if k != "" {
 		liveHand(r) // the next live answers do not wait (live.go)
+	}
+	if r.FormValue("js") != "" { // the live page (livejs.go)
+		eventGIF(w, f, np, nil)
+		return
 	}
 	fmt.Fprint(w, keysAnswer(f, np))
 }

@@ -336,6 +336,14 @@ func (rq *wrpReq) action() act {
 		case "Bk":
 			return navigateBack()
 		case "St":
+			if rq.js && len(rq.url) > 4 { // the live page, but not WRP, remembers its page (livetop.html)
+				return af(func(ctx context.Context) error {
+					if t, err := frameTree(ctx); err == nil && t.Frame.URL == "about:blank" {
+						return runIn(ctx, chromedp.Navigate(rq.url))
+					}
+					return runIn(ctx, chromedp.Stop())
+				})
+			}
 			return chromedp.Stop()
 		case "Re":
 			return chromedp.Reload()
@@ -1188,6 +1196,10 @@ func imgServerMap(w http.ResponseWriter, r *http.Request) {
 		mouseServer(w, r)
 		return
 	}
+	if r.URL.Query().Has("pg") { // the live page again, as high as it is now (livejs.go)
+		liveAgain(w, r)
+		return
+	}
 	log.Printf("%s IMG Request for %s\n", r.RemoteAddr, r.URL.Path)
 	logNote(r)
 	if f, ok := wrpCach.getFull(r.URL.Path); ok {
@@ -1227,6 +1239,9 @@ func sliceServer(w http.ResponseWriter, r *http.Request, f cachedImg) {
 		var h int
 		if f.conv != nil {
 			h = f.conv.h
+			if f.live != nil {
+				h = f.live.height()
+			}
 		} else {
 			h = i.Bounds().Dy()
 		}
@@ -1247,6 +1262,12 @@ func sliceServer(w http.ResponseWriter, r *http.Request, f cachedImg) {
 		if i == nil {
 			http.Error(w, "No such rows in "+r.URL.Path, http.StatusNotFound)
 			log.Printf("%s No rows y=%v h=%v in %s\n", r.RemoteAddr, q.Get("y"), q.Get("h"), r.URL.Path)
+			return
+		}
+	}
+	if q.Has("x") { // a tile of the live page (livejs.go)
+		if i = cutCols(i, q.Get("x"), q.Get("w")); i == nil {
+			http.Error(w, "No such columns in "+r.URL.Path, http.StatusNotFound)
 			return
 		}
 	}
