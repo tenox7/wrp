@@ -561,10 +561,13 @@ func navigateHistory(d int64) act {
 // page with Cloudflare's script from /cdn-cgi/challenge-platform/h/. The page
 // after it has Cloudflare's scripts and _cf_chl_opt too, not that one. When
 // the check shows a box to tick, the wait ends after 10 s.
+// Amazon's check (AWS WAF: IMDb) is an empty page too, with an empty box.
 const botCheck = `(() => {
 	const c = document.getElementById("sec-if-cpt-container");
 	if (c && getComputedStyle(c).display === "none") return "check";
 	if (Array.from(document.scripts).some(s => s.src.includes("/cdn-cgi/challenge-platform/h/"))) return "check";
+	const a = document.getElementById("challenge-container");
+	if (a && !a.children.length && Array.from(document.scripts).some(s => s.src.includes(".awswaf.com/"))) return "check";
 	return document.readyState === "complete" ? "page" : "loading";
 })()`
 
@@ -722,6 +725,21 @@ func waitForRender() act {
 // the page again.
 const maxCapH = 16384
 
+// screenshot takes one into *b. Chrome never answers when the page goes away
+// at that moment (IMDb's bot check loads the page again), and nothing else
+// could use the browser then: the wait ends after shotTO.
+const shotTO = 15 * time.Second
+
+func screenshot(b *[]byte, p page.CaptureScreenshotParams) act {
+	return af(func(ctx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, shotTO)
+		defer cancel()
+		r, err := chromedp.Call(ctx, page.CaptureScreenshot, p)
+		*b = r.Data
+		return err
+	})
+}
+
 // captureTall takes the top w x h CSS px of the page at zoom, also the part
 // below the viewport (see fullHeight), in clipped parts of at most maxCapH
 // device px, and joins them into one picture of the type png.Decode gives for
@@ -738,13 +756,9 @@ func captureTall(ctx context.Context, w, h int64, zoom float64) (image.Image, er
 	for y := int64(0); y < h; y += ph {
 		n := min(ph, h-y)
 		var b []byte
-		err := chromedp.Do(ctx, af(func(ctx context.Context) error {
-			r, err := chromedp.Call(ctx, page.CaptureScreenshot, page.CaptureScreenshotParams{
-				FromSurface: new(true), CaptureBeyondViewport: new(true),
-				Clip: &page.Viewport{Y: float64(y), Width: float64(w), Height: float64(n), Scale: 1}})
-			b = r.Data
-			return err
-		}))
+		err := chromedp.Do(ctx, screenshot(&b, page.CaptureScreenshotParams{
+			FromSurface: new(true), CaptureBeyondViewport: new(true),
+			Clip: &page.Viewport{Y: float64(y), Width: float64(w), Height: float64(n), Scale: 1}}))
 		if err != nil {
 			return nil, err
 		}
@@ -999,11 +1013,7 @@ func (rq *wrpReq) captureScreenshot() {
 		tall, err = captureTall(bc, w, height, rq.zoom)
 		ctxErr(err, rq.w)
 	} else {
-		ctxErr(chromedp.Do(bc, af(func(ctx context.Context) error {
-			r, err := chromedp.Call(ctx, page.CaptureScreenshot, page.CaptureScreenshotParams{})
-			pngCap = r.Data
-			return err
-		})), rq.w)
+		ctxErr(chromedp.Do(bc, screenshot(&pngCap, page.CaptureScreenshotParams{})), rq.w)
 	}
 	decode := func() (image.Image, error) {
 		if tall != nil {
