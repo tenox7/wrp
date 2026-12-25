@@ -3,7 +3,7 @@
 <TITLE>WRP {{html .URL}}</TITLE>
 <SCRIPT LANGUAGE="JavaScript">
 // the picture, its map (for a click with no live updates), its size, a tile's, how many tiles
-var P="{{.ImgURL}}", M="{{.MapURL}}", W={{.ImgWidth}}, H={{.ImgHeight}}, TW={{.TileW}}, TH={{.TileH}}, NX={{.NX}}, NY={{.NY}};
+var BS="{{.Base}}", P="{{.Base}}{{.ImgURL}}", M="{{.Base}}{{.MapURL}}", W={{.ImgWidth}}, H={{.ImgHeight}}, TW={{.TileW}}, TH={{.TileH}}, NX={{.NX}}, NY={{.NY}};
 var ns=(document.layers)?1:0, ie=(document.all)?1:0;
 var V={{.Ver}};		// the version of the page that WRP told
 var UR=unescape("{{esc .URL}}");	// its address
@@ -63,7 +63,7 @@ function tick() {
 
 function ask() {
 	var i, v=V, y=A*TH;
-	if (!on || dead || gone || hz || B<A) return;
+	if (!P || !on || dead || gone || hz || B<A) return;
 	for (i=A*NX; i<(B+1)*NX; i++) if (L[i] && L[i]<v) v=L[i];
 	nq++; tq=now(); qa=A; qb=B;
 	parent.po.location.replace(P+"?js="+nq+"&y="+y+"&h="+(Math.min((B+1)*TH,H)-y)+"&since="+v+"&t="+T+"&hh="+H2);
@@ -80,7 +80,7 @@ function U(n,w,v,l,h,u) {
 	V=v;
 	if (h && h!=H2) { H2=h; ht=now(); }
 	u=unescape(u);
-	if (u!="" && u!=UR) { UR=parent.K=u; if (!parent.tb.uf) parent.tb.document.f.url.value=u; }
+	if (u!="" && u!=UR) { UR=parent.K=parent.AU=u; if (!parent.tb.uf) parent.tb.document.f.url.value=u; }
 	if (w=="u") {
 		a=l.split(",");
 		for (k=0; k+3<a.length; k+=4) {
@@ -109,14 +109,24 @@ function fresh() {
 	if (parent.R>=6) { dead=1; say("off, the page changes all the time"); return; }
 	gone=1;
 	parent.R++;
-	setTimeout("parent.tb.go('St')",Math.max(10,1500-(now()-t0)));
+	setTimeout(parent.PX?"where()":"parent.tb.go('St')",Math.max(10,1500-(now()-t0)));
+}
+// The browser's proxy: a new page's address goes to the whole window
+var wh=0;
+function where() { wh=1; parent.po.location.replace(BS+"/live?f=at&n="+now()); }
+function moved(u) {
+	if (!wh) return;	// after Back, the browser asks po's old question again
+	wh=0;
+	u=unescape(u);
+	if (u.indexOf("http")==0 && u.split("#")[0]!=parent.TU.split("#")[0]) parent.location.href=u;
+	else parent.tb.go("St");
 }
 // The window has another size. Netscape 4 waits with the frames' new sizes, and with onResize, until all
 // is loaded. So the question ends. Then WRP makes a new picture (chk in livetop.html)
 var hz=0;
 function resized() {
 	if (parent.D=="" || parent.dim()==parent.D) { if (hz) { hz=0; ask(); } return 0; }
-	if (!hz) { hz=now(); nq=0; parent.po.location.replace("/live?f=po"); }
+	if (!hz) { hz=now(); nq=0; parent.po.location.replace(BS+"/live?f=po"); }
 	if (now()-hz<5000) return 0;
 	parent.D=parent.dim();	// no onResize came
 	parent.tb.go("St");
@@ -151,7 +161,7 @@ function send() {
 	ev=new Image();
 	ev.onload=sent; ev.onerror=sent;
 	if (s.charAt(0)=="m") ev.src=P+"?js=1&m="+s.substring(1,s.length)+"&n="+ne;
-	else ev.src="/keys?js=1&k="+s.substring(1,s.length)+"&n="+ne+"&p="+P;
+	else ev.src=BS+"/keys?js=1&k="+s.substring(1,s.length)+"&n="+ne+"&p="+P.substring(BS.length,P.length);
 }
 function sent() {
 	var w=ev.width, h=ev.height;
@@ -159,7 +169,7 @@ function sent() {
 	foc=(w==2)?1:0;
 	say(foc?"on, keys go to the page":"on");
 	if (h==2) { fresh(); return; }
-	if (h==3) { location.href="/live?f=dl"; }
+	if (h==3) { location.href=BS+"/live?f=dl"; }
 	send();
 }
 
@@ -257,8 +267,8 @@ function init() {
 	if (ns) document.captureEvents(Event.MOUSEDOWN|Event.MOUSEMOVE|Event.MOUSEUP|Event.KEYPRESS);
 	document.onmousedown=md; document.onmousemove=mm; document.onmouseup=mu; document.onkeypress=kp;
 	if (!ns) { document.onkeydown=kd; document.ondragstart=no; document.onselectstart=no; }
-	if (parent.K==UR && parent.Y) window.scrollTo(0,parent.Y);
-	parent.K=UR;
+	if (y0 || parent.PX) window.scrollTo(0,y0);
+	parent.K=UR; parent.Y=y0; parent.BY=-1;
 	parent.save();
 	if (parent.tb.document.f && !parent.tb.document.f.lv.checked) on=0;
 	if (parent.tb.X) parent.tb.keybox();
@@ -280,18 +290,18 @@ function bye() {
 </SCRIPT>
 </HEAD>
 <BODY BGCOLOR="#FFFFFF" MARGINWIDTH="0" MARGINHEIGHT="0" LEFTMARGIN="0" TOPMARGIN="0" onLoad="init()" onUnload="bye()"><SCRIPT LANGUAGE="JavaScript">
-var j, a=(parent.K==UR)?rowof(parent.Y):0, b=a+Math.ceil((ns?window.innerHeight:document.body.clientHeight)/TH), s="<TABLE BORDER=0 CELLSPACING=0 CELLPADDING=0>";
+var y0=parent.from(UR), j, a=rowof(y0), b=a+Math.ceil((ns?window.innerHeight:document.body.clientHeight)/TH), s="<TABLE BORDER=0 CELLSPACING=0 CELLPADDING=0>";
 for (j=0; j<NY; j++) {
 	s+="<TR>";
 	for (i=0; i<NX; i++)
-		s+="<TD><IMG SRC=\""+(j>=a && j<=b?src(j*NX+i):"/live?f=b")+"\" WIDTH="+Math.min(TW,W-i*TW)+" HEIGHT="+Math.min(TH,H-j*TH)+" BORDER=0 onLoad=\"got("+(j*NX+i)+")\" onError=\"got("+(j*NX+i)+")\"></TD>";
+		s+="<TD><IMG SRC=\""+(j>=a && j<=b?src(j*NX+i):BS+"/live?f=b")+"\" WIDTH="+Math.min(TW,W-i*TW)+" HEIGHT="+Math.min(TH,H-j*TH)+" BORDER=0 onLoad=\"got("+(j*NX+i)+")\" onError=\"got("+(j*NX+i)+")\"></TD>";
 	s+="</TR>";
 }
 document.write(s+"</TABLE>");
 </SCRIPT>
 <SCRIPT LANGUAGE="JavaScript">
 // to the place where the user was, before the pictures come
-if (parent.K==UR && parent.Y) window.scrollTo(0,parent.Y);
+if (y0) window.scrollTo(0,y0);
 </SCRIPT>
 </BODY>
 </HTML>

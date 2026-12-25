@@ -8,6 +8,8 @@ package main
 //	GET /live	the frames, in any browser
 //	GET /?live=0	wrp.html, in any browser
 //
+// With WRP as the browser's HTTP proxy: see liveproxy.go.
+//
 // The frames (livetop.html):
 //
 //	tb	the toolbar (livebar.html): a form that loads pg
@@ -92,6 +94,10 @@ type liveUI struct {
 	uiData
 	TileW, TileH, NX, NY int
 	Ver                  uint32 // the page's version (live.go)
+	Base                 string // what the addresses begin with, Proxy, Seq, Title: liveproxy.go
+	Proxy                bool
+	Seq                  int64
+	Title                string
 }
 
 func liveHTML(w http.ResponseWriter, name string, d any) {
@@ -117,8 +123,8 @@ func liveTiles(w, h int) (tw, th, nx, ny int) {
 	return tw, th, nx, up(h, th)
 }
 
-func livePrintPage(w http.ResponseWriter, d uiData) {
-	u := liveUI{uiData: d, Ver: 1}
+func livePrintPage(w http.ResponseWriter, d uiData, base string) {
+	u := liveUI{uiData: d, Ver: 1, Base: base, Proxy: base != ""}
 	if f, ok := wrpCach.getFull(d.ImgURL); ok && f.live != nil {
 		f.live.px.RLock()
 		u.Ver = f.live.ver
@@ -159,10 +165,11 @@ func liveFrames(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.FormValue("f") {
 	case "tb":
-		liveHTML(w, "livebar.html", uiData{Version: version, URL: sessLastURL(), BgColor: *bgColor, Zoom: defZoom,
+		base := liveBaseOf(r)
+		liveHTML(w, "livebar.html", liveUI{Base: base, Proxy: base != "", uiData: uiData{Version: version, URL: sessLastURL(), BgColor: *bgColor, Zoom: defZoom,
 			Zooms:     []float64{0.7, 0.8, 0.9, 1, 1.1, 1.2, 1.3},
 			ColorVals: []string{"216n", "216d", "256d", "256n", "128d", "128n", "16d", "16n", "2p", "2d", "2n"},
-			Colors:    colorVal(colorChoice(strconv.FormatInt(defGeom.c, 10), ""))})
+			Colors:    colorVal(colorChoice(strconv.FormatInt(defGeom.c, 10), ""))}})
 	case "pg", "po":
 		w.Header().Set("Content-Type", "text/html")
 		fmt.Fprintf(w, "<HTML><BODY BGCOLOR=\"%s\"></BODY></HTML>\n", *bgColor)
@@ -174,13 +181,15 @@ func liveFrames(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		http.Redirect(w, r, p, http.StatusFound)
+		http.Redirect(w, r, liveBaseOf(r)+p, http.StatusFound)
+	case "at": // where the page is now (liveproxy.go)
+		liveWhere(w, r)
 	case "b": // a tile that is not loaded yet
 		w.Header().Set("Content-Type", "image/gif")
 		w.Write(dotGIF(1, 1))
 	default:
 		log.Printf("%s Live page for %q\n", r.RemoteAddr, r.UserAgent())
-		liveHTML(w, "livetop.html", uiData{Version: version})
+		liveHTML(w, "livetop.html", liveUI{uiData: uiData{Version: version}, Title: "WRP " + version + " live"})
 	}
 }
 

@@ -1,29 +1,51 @@
 <HTML>
 <HEAD>
-<TITLE>WRP {{.Version}} live</TITLE>
+<TITLE>{{html .Title}}</TITLE>
 <SCRIPT LANGUAGE="JavaScript">
 var K="", Y=0, R=0; // for pg: the last page's address and scroll position, new pictures that WRP asked for
 var S="";	// tb's settings
+// WRP is the browser's proxy (liveproxy.go): what WRP's addresses begin with, the page's address, the number
+// of these frames
+var PX={{if .Proxy}}1{{else}}0{{end}}, BS="{{.Base}}", TU=unescape("{{esc .URL}}"), SQ={{.Seq}};
+var AU=TU;	// the address now: a page can change it without a new page
 // When the window gets another size, Netscape 4 unloads the frames and shows them again from its cache:
 // they look the same, but pg's timers are gone. So WRP makes a new picture then (chk). If the frames were
 // not in the cache, Netscape loads them and runs no scripts in them, and they are loaded once more. The
 // variables are gone then, but not the window's name: the page, the settings and the scroll position
 // are there, also when the user loads WRP's page again. It can have only letters, digits and _
-var E="@*_+-./%|";
+var E="@*_+-./%|;";
+// As a proxy: the scroll positions of the last pages, "number;y;number;y", and this page's, when the user
+// came back to it (-1: a new page)
+var HY="", BY=-1;
 function save() {
-	var i, k, s="|"+escape(K)+"|"+S+"|"+Y, r="WRP";
+	var i, k, a, s, r="WRP";
 	if (K=="" || S=="") return;
+	if (PX) {
+		a=HY.split(";"); s="";
+		for (i=a.length>=20?a.length-18:0; i+1<a.length; i+=2) if (a[i]!=SQ) s+=a[i]+";"+a[i+1]+";";
+		HY=s+SQ+";"+Y;
+	}
+	s="|"+escape(K)+"|"+S+"|"+Y+"|"+HY;
 	for (i=0; i<s.length; i++) { k=E.indexOf(s.charAt(i)); r+=(k<0)?s.charAt(i):"_"+k; }
 	self.name=r;
 }
-function start() {
+function saved() {
 	var i, c, s=self.name+"", r="", a;
-	if (D=="") D=dim();	// onLoad comes after a new size too
 	for (i=0; i<s.length; i++) { c=s.charAt(i); r+=(c=="_")?E.charAt(s.charAt(++i)*1):c; }
 	a=r.split("|");
-	if (a.length<6 || a[0]!="WRP" || pg.P) return;
-	K=unescape(a[1]); Y=a[5]*1;
-	tb.restore(a);
+	if (a.length<7 || a[0]!="WRP") return 0;
+	K=unescape(a[1]); Y=a[5]*1; HY=a[6];
+	s=HY.split(";");
+	for (i=0; i+1<s.length; i+=2) if (PX && s[i]==SQ) BY=s[i+1]*1;
+	return a;
+}
+var NA=saved();
+// where pg begins with page u
+function from(u) { return BY>=0?BY:(K==u?Y:0); }
+function start() {
+	if (D=="") D=dim();	// onLoad comes after a new size too
+	if (pg.P) { if (NA && S=="") tb.restore(NA,1); return; }
+	if (NA || PX) tb.restore(NA,0);
 }
 var D="", rt=0;	// the window's size
 function dim() {
@@ -43,9 +65,9 @@ function chk() {
 </HEAD>
 <FRAMESET ROWS="42,*" onLoad="start()" BORDER="0" FRAMEBORDER="NO" FRAMESPACING="0">
 <FRAMESET COLS="*,1" BORDER="0" FRAMEBORDER="NO" FRAMESPACING="0">
-<FRAME NAME="tb" SRC="/live?f=tb" SCROLLING="NO" MARGINWIDTH="4" MARGINHEIGHT="4" NORESIZE>
-<FRAME NAME="po" SRC="/live?f=po" SCROLLING="NO" MARGINWIDTH="0" MARGINHEIGHT="0" NORESIZE>
+<FRAME NAME="tb" SRC="{{.Base}}/live?f=tb" SCROLLING="NO" MARGINWIDTH="4" MARGINHEIGHT="4" NORESIZE>
+<FRAME NAME="po" SRC="{{.Base}}/live?f=po" SCROLLING="NO" MARGINWIDTH="0" MARGINHEIGHT="0" NORESIZE>
 </FRAMESET>
-<FRAME NAME="pg" SRC="/live?f=pg" SCROLLING="AUTO" MARGINWIDTH="0" MARGINHEIGHT="0">
+<FRAME NAME="pg" SRC="{{.Base}}/live?f=pg" SCROLLING="AUTO" MARGINWIDTH="0" MARGINHEIGHT="0">
 </FRAMESET>
 </HTML>

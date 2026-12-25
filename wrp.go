@@ -322,7 +322,7 @@ func (rq *wrpReq) printUI(p uiParams) {
 		data.Focus = "none"
 	}
 	if rq.js {
-		livePrintPage(rq.w, data)
+		livePrintPage(rq.w, data, liveBaseOf(rq.r))
 		return
 	}
 	err := htmlTmpl.Execute(rq.w, data)
@@ -406,8 +406,11 @@ func pageServer(w http.ResponseWriter, r *http.Request) {
 	}
 	browserMu.Lock()
 	defer browserMu.Unlock()
+	if rq.js && liveBaseOf(r) != "" {
+		rq.liveTurn()
+	}
 	if dl := rq.navigate(); dl != nil {
-		http.Redirect(w, r, cacheDownload(dl), http.StatusFound)
+		http.Redirect(w, r, liveBaseOf(r)+cacheDownload(dl), http.StatusFound)
 		return
 	}
 	if rq.wrpMode == "html" {
@@ -562,6 +565,10 @@ func main() {
 
 	srv.Addr = *addr
 	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if liveProxied(r) { // liveproxy.go
+			liveProxyServe(w, r, http.DefaultServeMux)
+			return
+		}
 		if r.Method == "CONNECT" {
 			pageServer(w, r)
 			return

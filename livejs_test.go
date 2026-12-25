@@ -115,3 +115,56 @@ func TestResized(t *testing.T) {
 		}
 	}
 }
+
+func TestSamePage(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{
+		{"https://www.example.com/", "http://www.example.com", true},
+		{"https://en.wikipedia.org/wiki/SGI_Indy#Hardware", "http://en.wikipedia.org:80/wiki/SGI_Indy", true},
+		{"https://x.org/a?q=%7Csgi%20indy", "http://X.org/a?q=|sgi+indy", true},
+		{"https://x.org/a%20b", "http://x.org/a b", true},
+		{"https://x.org/a?q=1", "http://x.org/a?q=2", false},
+		{"https://x.org/", "http://www.x.org/", false},
+		{"http://x.org:8080/", "http://x.org/", false},
+		{"about:blank", "http://x.org/", false},
+	} {
+		if got := samePage(c.a, c.b); got != c.want {
+			t.Errorf("%s, %s: %v", c.a, c.b, got)
+		}
+	}
+}
+
+// As a proxy: WRP's own things are under /.wrp/ on any site, all other addresses are the site's
+func TestLiveProxyStrip(t *testing.T) {
+	var got *http.Request
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got = r })
+	r := httptest.NewRequest("GET", "http://www.example.com/.wrp/img/x.gif?x=0&y=128", nil)
+	r.Header.Set("User-Agent", "Mozilla/4.08 [en] (X11; U; IRIX 5.3 IP22; Nav)")
+	if !liveProxied(r) {
+		t.Fatal("not a proxy request of an old browser")
+	}
+	liveProxyServe(httptest.NewRecorder(), r, next)
+	if got == nil || got.URL.String() != "/img/x.gif?x=0&y=128" || isProxyRequest(got) || liveBaseOf(got) != liveBase {
+		t.Fatalf("%+v", got)
+	}
+	got = nil
+	r = httptest.NewRequest("CONNECT", "www.example.com:443", nil)
+	r.Header.Set("User-Agent", "Mozilla/4.08 [en] (X11; U; IRIX 5.3 IP22; Nav)")
+	w := httptest.NewRecorder()
+	liveProxyServe(w, r, next)
+	if got != nil || !strings.Contains(w.Body.String(), "URL=http://www.example.com/\"") {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+	r = httptest.NewRequest("GET", "http://www.example.com/.wrp?js=1", nil) // never the site's
+	w = httptest.NewRecorder()
+	if liveProxyServe(w, r, next); w.Code != http.StatusNotFound {
+		t.Errorf("/.wrp: %d", w.Code)
+	}
+	r = httptest.NewRequest("GET", "http://www.example.com/", nil)
+	r.Header.Set("User-Agent", "Archaic/0.15")
+	if liveProxied(r) {
+		t.Error("Archaic gets the live page")
+	}
+}

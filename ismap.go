@@ -19,6 +19,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -335,13 +336,17 @@ func (rq *wrpReq) action() act {
 		switch rq.buttons {
 		case "Bk":
 			return navigateBack()
+		case "Fw": // liveTurn
+			return navigateHistory(1)
 		case "St":
-			if rq.js && len(rq.url) > 4 { // the live page, but not WRP, remembers its page (livetop.html)
+			// the live page only wants a picture: what still loads goes on. And it
+			// remembers its page when WRP does not (livetop.html)
+			if rq.js {
 				return af(func(ctx context.Context) error {
-					if t, err := frameTree(ctx); err == nil && t.Frame.URL == "about:blank" {
+					if t, err := frameTree(ctx); err == nil && t.Frame.URL == "about:blank" && len(rq.url) > 4 {
 						return runIn(ctx, chromedp.Navigate(rq.url))
 					}
-					return runIn(ctx, chromedp.Stop())
+					return nil
 				})
 			}
 			return chromedp.Stop()
@@ -1177,13 +1182,25 @@ func mapServer(w http.ResponseWriter, r *http.Request) {
 	}
 	browserMu.Lock()
 	defer browserMu.Unlock()
+	live := rq.js && liveBaseOf(r) != "" // liveproxy.go
+	from := ""
+	if live {
+		from = tabURL()
+	}
 	if dl := rq.navigate(); dl != nil {
 		if rq.proxy {
 			writeDownload(w, dl)
 		} else {
-			http.Redirect(w, r, cacheDownload(dl), http.StatusFound)
+			http.Redirect(w, r, liveBaseOf(r)+cacheDownload(dl), http.StatusFound)
 		}
 		return
+	}
+	if live {
+		if u := tabURL(); !samePage(u, from) {
+			liveNoCache(w)
+			fmt.Fprintf(w, "<HTML><BODY><SCRIPT LANGUAGE=\"JavaScript\">parent.location.href=unescape(\"%s\")</SCRIPT></BODY></HTML>\n", url.PathEscape(httpURL(u)))
+			return
+		}
 	}
 	if rq.proxy {
 		bc := brCtx()

@@ -17,7 +17,8 @@ function go(b) {
 	size(); keep();
 	document.f.Fn.value=b;
 	parent.pg.gone=1;
-	document.f.submit();
+	if (parent.PX) get(b);
+	else document.f.submit();
 }
 // The box for the keys: only Netscape on X11 needs it (livejs.go)
 var X=(document.layers && navigator.appVersion.indexOf("X11")>=0)?1:0;
@@ -36,11 +37,22 @@ if (X) {
 function sub() { uf=0; size(); keep(); document.f.Fn.value=""; parent.pg.gone=1; parent.R=0; return true; }
 function btn(b) { uf=0; parent.R=0; go(b); }
 function live() { keep(); parent.save(); if (parent.pg.setlive) parent.pg.setlive(document.f.lv.checked); }
+// As the browser's proxy, WRP gets no form: Back would ask the user about it. Not one more place in the
+// browser's history either. The address is not from the form: a new size of the window makes f.url empty
+function get(b) {
+	var f=document.f;
+	parent.pg.location.replace(parent.BS+"/?js=1&sl=1&t=gif&m=ismap&Fn="+b+"&w="+f.w.value+"&h="+f.h.value+
+		"&z="+f.z.options[f.z.selectedIndex].value+"&c="+f.c.options[f.c.selectedIndex].value+
+		"&sq="+parent.SQ+"&url="+escape(parent.AU).split("+").join("%2B"));
+}
 // the settings, and the page again with them (livetop.html)
 function keep() { var f=document.f; parent.S=f.z.selectedIndex+"|"+f.c.selectedIndex+"|"+(f.lv.checked?1:0); }
-function restore(a) {
+function restore(a,only) {
 	var f=document.f;
-	f.url.value=parent.K; f.z.selectedIndex=a[2]*1; f.c.selectedIndex=a[3]*1; f.lv.checked=(a[4]=="1");
+	f.url.value=parent.PX?parent.TU:parent.K;
+	if (a) { f.z.selectedIndex=a[2]*1; f.c.selectedIndex=a[3]*1; f.lv.checked=(a[4]=="1"); }
+	keep();
+	if (only) return;	// pg has its page: the user came back
 	go("St");
 }
 function init() {
@@ -50,20 +62,21 @@ function init() {
 </SCRIPT>
 </HEAD>
 <BODY BGCOLOR="{{.BgColor}}" onLoad="init()">
-<TABLE BORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><FORM NAME="f" ACTION="/" METHOD="POST" TARGET="pg" onSubmit="return sub()">
-<TD NOWRAP><INPUT TYPE="TEXT" NAME="url" VALUE="{{html .URL}}" SIZE="40" onFocus="uf=1" onBlur="uf=0">
+<TABLE BORDER="0" CELLSPACING="0" CELLPADDING="0"><TR><FORM NAME="f" ACTION="{{.Base}}/" METHOD="POST" TARGET="pg" onSubmit="return sub()">
+<TD NOWRAP>{{if .Proxy}}<INPUT TYPE="HIDDEN" NAME="url" VALUE="">
+{{else}}<INPUT TYPE="TEXT" NAME="url" VALUE="{{html .URL}}" SIZE="40" onFocus="uf=1" onBlur="uf=0">
 <INPUT TYPE="SUBMIT" VALUE="Go">
 <INPUT TYPE="BUTTON" VALUE="Back" onClick="btn('Bk')">
 <INPUT TYPE="BUTTON" VALUE="Reload" onClick="btn('Re')">
-<SELECT NAME="z" onChange="btn('St')">
+{{end}}<SELECT NAME="z" onChange="btn('St')">
 {{$z := .Zoom}}{{range $v := .Zooms}}<OPTION VALUE="{{$v}}"{{if eq $v $z}} SELECTED{{end}}>{{$v}} x
 {{end}}</SELECT>
 <SELECT NAME="c" onChange="btn('St')">
 {{$c := .Colors}}{{range $v := .ColorVals}}<OPTION VALUE="{{$v}}"{{if eq $v $c}} SELECTED{{end}}>{{$v}}
 {{end}}</SELECT>
 <INPUT TYPE="CHECKBOX" NAME="lv" VALUE="2" CHECKED onClick="live()">Live
-<A HREF="/?live=0" TARGET="_top">Old&nbsp;page</A>
-<INPUT TYPE="HIDDEN" NAME="Fn" VALUE="">
+{{if not .Proxy}}<A HREF="/?live=0" TARGET="_top">Old&nbsp;page</A>
+{{end}}<INPUT TYPE="HIDDEN" NAME="Fn" VALUE="">
 <INPUT TYPE="HIDDEN" NAME="w" VALUE="">
 <INPUT TYPE="HIDDEN" NAME="h" VALUE="">
 <INPUT TYPE="HIDDEN" NAME="sl" VALUE="1">
